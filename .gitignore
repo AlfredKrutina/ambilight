@@ -62,6 +62,21 @@ led_strip_monitor_pokus - Copy/**/.vscode/
 *.sln.docstates
 
 # -----------------------------------------------------------------------------
+# AmbiLight V2 build artifacts
+# -----------------------------------------------------------------------------
+v2/app/node_modules/
+v2/app/dist/
+v2/app/src-tauri/target/
+v2/app/src-tauri/target-*/
+v2/app/src-tauri/gen/
+v2/engine/target/
+v2/engine/target-*/
+v2/firmware/build/
+v2/firmware/managed_components/
+v2/tests/target/
+v2/docs/esp-com17-monitor.log
+
+# -----------------------------------------------------------------------------
 # Lokální tajemství / prostředí (nikdy do commitu)
 # -----------------------------------------------------------------------------
 .env

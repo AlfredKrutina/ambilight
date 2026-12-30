@@ -1344,7 +1344,7 @@ function SettingsView({
           <div className="row">
             <div className="row-left">{t.updates}</div>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span className="inline-engine">{checked ? t.upToDate : "App 2.0.0"}</span>
+              <span className="inline-engine">{checked ? t.upToDate : "App 2.1.0"}</span>
               <button className="tiny" onClick={() => setChecked(true)}>
                 {t.check}
               </button>

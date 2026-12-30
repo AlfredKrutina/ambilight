@@ -1,0 +1,12 @@
+[package]
+name = "ambilight-v2-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ambilight-core = { path = "../engine/crates/ambilight-core" }
+serde_json = "1"
+
+[lib]
+path = "src/lib.rs"

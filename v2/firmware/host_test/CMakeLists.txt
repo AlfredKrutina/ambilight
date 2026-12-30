@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+project(al_stream_proto_host C)
+add_executable(test_stream_proto test_stream_proto.c ../main/stream_proto.c)
+target_include_directories(test_stream_proto PRIVATE ../main)
+enable_testing()
+add_test(NAME stream_proto COMMAND test_stream_proto)
