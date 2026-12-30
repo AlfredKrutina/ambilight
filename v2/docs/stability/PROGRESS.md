@@ -25,8 +25,8 @@ Unrelated dirty trees left untouched: `ambilight_desktop/`, `led_strip_monitor_p
 
 | Phase | Status | Notes |
 |---|---|---|
-| 0 Audit + contract | DONE | read-only audits + this folder |
-| 1 Config / auto / wizard | NOT STARTED | |
+| 0 Audit + contract | DONE | commit `d4273c83` |
+| 1 Config / auto / wizard | DONE | engine tests PASS; `npm run typecheck` PASS |
 | 2 Transport / firmware | NOT STARTED | |
 | 3 Capture / Alt-Tab | NOT STARTED | |
 | 4 Tauri UI | NOT STARTED | |
@@ -39,18 +39,37 @@ Unrelated dirty trees left untouched: `ambilight_desktop/`, `led_strip_monitor_p
 - Git status checked; unrelated dirt preserved.
 - Branch `fix/stability-core` created from `main`.
 - Read-only audits: firmware, engine, Tauri UI.
-- Key claims re-checked in source (`config.rs`, `runtime.rs`, `output.rs`, `light_model.c`, `al_config.h`, `protocol.rs`, `stream_udp.c`, `App.tsx`, `lib.rs`, `capture.rs`).
+- Key claims re-checked in source.
 - `STABILITY_CONTRACT.md` frozen.
-- Chapter 3 mapped to real files/lines in the contract.
+
+## Phase 1 completed steps
+
+- `auto_switch` default `false` in engine config and UI.
+- Detector / scene switching skipped when `auto_switch` is false; Screen uses Neutral + EMA 50 ms + dark deadzone ±2.
+- Letterbox default `false`; crop runs only when `letterbox` is true.
+- Brightness persisted as `saved_brightness`.
+- UI music energy start aligned to 70.
+- Log path unified to `%APPDATA%\AmbiLightV2\engine.log` with 4 MB / 3-file rotation.
+- `ESP32_PONG` with fw `2.x` classified as V2.
+- Engine wizard TTL 9000 ms; UI refresh 2000 ms.
+- Wizard auto-open skipped for USB-only lamps and pending LED counts.
+- Pásky tab no longer starts live preview just because `variant === "strips"`.
 
 ## Open risks
 
-1. Live lamp previously reported fw `2.0.0` while source is `2.2.0`. Compact path must stay until the lamp is actually on ≥ 2.1.
-2. Empty `saved_layout` can freeze Screen on fallback `[8,6,4]` (`PIPELINE_CONTRACT.md`).
-3. Firmware build not yet executed in this environment (`idf.py` not on PATH).
-4. Hardware QA (Alt-Tab, USB unplug, sleep) cannot be proven here.
-5. Capture/output split and firmware timeout change must land together with the keepalive numbers in the contract.
+1. Existing `%APPDATA%\AmbiLightV2\config.json` that already stores `"auto_switch": true` keeps Auto until the user turns it off. New/missing key defaults to false.
+2. Firmware wizard lease is still 500 ms until Phase 2.
+3. Live lamp previously reported fw `2.0.0` while source is `2.2.0`.
+4. Empty `saved_layout` can freeze Screen on fallback `[8,6,4]`.
+5. Capture/output split and firmware timeout change remain Phase 2–3.
+6. Hardware QA cannot be proven here.
 
 ## Build / test results
 
 Phase 0: no builds run (audit only).
+
+Phase 1:
+- Command: `cargo test --manifest-path v2/engine/Cargo.toml -p ambilight-core -p ambilight-engine --offline`
+- Result: PASS. ambilight-core lib 16/16, core_tests 33/33, ambilight-engine 6/6.
+- Command: `npm run typecheck` in `v2/app`
+- Result: PASS (`tsc --noEmit`, exit 0).

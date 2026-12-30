@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ambilight-core",
+    "crates/ambilight-engine",
+    "crates/ambilight-desktop",
+]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+authors = ["AmbiLight V2"]
+
+[workspace.dependencies]
+ambilight-core = { path = "crates/ambilight-core" }
+ambilight-desktop = { path = "crates/ambilight-desktop" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util"] }
+uuid = { version = "1", features = ["v4"] }
