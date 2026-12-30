@@ -48,7 +48,7 @@ pub fn send_usb_stream(
             static USB_SEQ: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(1);
             let seq = USB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed).max(1);
             let mut blob = Vec::new();
-            let force_full = crate::config::load().stream_encoding == "compat";
+            let force_full = true;
             for datagram in crate::output::encode_or_fragment(
                 &rec.id.0,
                 seq,

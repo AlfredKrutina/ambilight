@@ -31,7 +31,7 @@ static TX_FRAME_FPS: AtomicU32 = AtomicU32::new(0);
 static LAST_PACKET: AtomicU32 = AtomicU32::new(0);
 static FRAME_BYTES_SUM: AtomicU64 = AtomicU64::new(0);
 static FRAME_BYTES_N: AtomicU32 = AtomicU32::new(0);
-static FORCE_FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FORCE_FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 pub fn set_compat_encoding(on: bool) {
     FORCE_FULL.store(on, Ordering::Relaxed);
@@ -310,13 +310,7 @@ pub async fn push_lights(engine: &Engine) {
         _ => ScreenProfile::Neutral,
     };
     let frames = engine.last_frames.lock().await.clone();
-    let cfg = crate::config::load();
-    let encoding = if cfg.stream_encoding == "compat" {
-        "compat".to_string()
-    } else {
-        engine.stream_encoding.lock().await.clone()
-    };
-    set_compat_encoding(encoding == "compat");
+    set_compat_encoding(true);
     let music_energy = (*engine.music_energy.lock().await).min(100);
     let music_profile = MusicProfile::parse(&engine.music_profile.lock().await);
 

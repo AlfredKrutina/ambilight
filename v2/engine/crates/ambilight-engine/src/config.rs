@@ -115,7 +115,7 @@ pub fn light_profile_look(profile: &str) -> Option<([u8; 3], u16)> {
     }
 }
 fn default_stream_encoding() -> String {
-    "auto".into()
+    "compat".into()
 }
 
 pub fn migrate_mode(mode: &str) -> String {
@@ -216,8 +216,8 @@ pub fn load() -> AppConfig {
     cfg.saved_brightness = cfg.saved_brightness.min(100);
     cfg.music_profile = normalize_music_profile(&cfg.music_profile);
     cfg.light_profile = normalize_light_profile(&cfg.light_profile);
-    if cfg.stream_encoding != "compat" {
-        cfg.stream_encoding = "auto".into();
+    if cfg.stream_encoding != "auto" {
+        cfg.stream_encoding = "compat".into();
     }
     for m in cfg.scan_margins.values_mut() {
         ambilight_core::scan::clamp_margins(m);
@@ -367,6 +367,7 @@ mod tests {
         assert_eq!(cfg.saved_brightness, 40);
         assert_eq!(cfg.startup_mode, "screen");
         assert_eq!(cfg.music_energy, 70);
+        assert_eq!(cfg.stream_encoding, "compat");
     }
 
     #[test]

@@ -27,7 +27,7 @@ Unrelated dirty trees left untouched: `ambilight_desktop/`, `led_strip_monitor_p
 |---|---|---|
 | 0 Audit + contract | DONE | commit `d4273c83` |
 | 1 Config / auto / wizard | DONE | engine tests PASS; `npm run typecheck` PASS |
-| 2 Transport / firmware | NOT STARTED | |
+| 2 Transport / firmware | DONE | engine tests PASS; firmware `idf.py build` PASS; not flashed |
 | 3 Capture / Alt-Tab | NOT STARTED | |
 | 4 Tauri UI | NOT STARTED | |
 | 5 Adversarial review | NOT STARTED | |
@@ -54,6 +54,16 @@ Unrelated dirty trees left untouched: `ambilight_desktop/`, `led_strip_monitor_p
 - Engine wizard TTL 9000 ms; UI refresh 2000 ms.
 - Wizard auto-open skipped for USB-only lamps and pending LED counts.
 - Pásky tab no longer starts live preview just because `variant === "strips"`.
+
+## Phase 2 completed steps
+
+- Live TX forced to FULL frames for fw ≥ 2.1; compact path remains for 2.0.x via protocol version check.
+- Firmware drops UDP 4048 while USB stream was seen in the last 1000 ms.
+- Stream hold 1500 ms, fade to dark, timeout 8000 ms. No HOME jump on short gaps.
+- Wizard firmware lease 9000 ms.
+- USB-Serial/JTAG console disabled so text logs do not share the binary stream port.
+- HTTP recv/send wait timeout 2 s.
+- USB-only status falls back to USB hello JSON.
 
 ## Open risks
 

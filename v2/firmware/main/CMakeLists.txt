@@ -1,0 +1,35 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "device_id.c"
+        "nvs_store.c"
+        "light_model.c"
+        "stream_proto.c"
+        "stream_rx.c"
+        "wifi_mgr.c"
+        "discovery.c"
+        "ws_ctrl.c"
+        "stream_udp.c"
+        "usb_link.c"
+        "mqtt_bridge.c"
+        "ota_health.c"
+    INCLUDE_DIRS "."
+    PRIV_REQUIRES
+        driver
+        led_strip
+        esp_timer
+        nvs_flash
+        esp_wifi
+        esp_netif
+        esp_event
+        lwip
+        esp_http_server
+        mqtt
+        mdns
+        app_update
+        esp_https_ota
+        esp_http_client
+        mbedtls
+        heap
+        json
+)

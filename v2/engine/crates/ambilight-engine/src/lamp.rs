@@ -108,13 +108,28 @@ pub async fn set_firmware_owner_block(rec: &DeviceRecord, on: bool) -> bool {
 }
 
 pub async fn fetch_status(rec: &DeviceRecord) -> Option<Value> {
-    let ip = rec.ip.as_deref().filter(|s| !s.is_empty())?;
-    let url = format!("http://{ip}/api/status");
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(400))
-        .build()
+    if let Some(ip) = rec.ip.as_deref().filter(|s| !s.is_empty()) {
+        let url = format!("http://{ip}/api/status");
+        if let Ok(client) = reqwest::Client::builder()
+            .timeout(Duration::from_millis(400))
+            .build()
+        {
+            if let Ok(resp) = client.get(url).send().await {
+                if let Ok(v) = resp.json().await {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    let path = rec.usb_path.as_deref().filter(|s| !s.is_empty())?;
+    let path = path.to_string();
+    let text = tokio::task::spawn_blocking(move || usb::send_usb_json(&path, "{\"op\":\"hello\"}"))
+        .await
+        .ok()?
         .ok()?;
-    client.get(url).send().await.ok()?.json().await.ok()
+    let start = text.find('{')?;
+    let end = text.rfind('}')?;
+    serde_json::from_str(&text[start..=end]).ok()
 }
 
 async fn send_ws(ip: &str, payload: &str) -> bool {

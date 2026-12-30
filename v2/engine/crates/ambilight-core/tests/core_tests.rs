@@ -438,11 +438,11 @@ fn owner_lease_manual_pauses_auto() {
 #[test]
 fn conceal_age_transitions_and_static_hold() {
     assert_eq!(conceal_phase(0, false), ConcealPhase::Track);
-    assert_eq!(conceal_phase(120, false), ConcealPhase::Track);
-    assert_eq!(conceal_phase(121, false), ConcealPhase::Hold);
-    assert_eq!(conceal_phase(700, false), ConcealPhase::Hold);
-    assert_eq!(conceal_phase(701, false), ConcealPhase::Fade);
-    assert_eq!(conceal_phase(2500, false), ConcealPhase::Fade);
+    assert_eq!(conceal_phase(150, false), ConcealPhase::Track);
+    assert_eq!(conceal_phase(151, false), ConcealPhase::Hold);
+    assert_eq!(conceal_phase(1500, false), ConcealPhase::Hold);
+    assert_eq!(conceal_phase(1501, false), ConcealPhase::Fade);
+    assert_eq!(conceal_phase(8000, false), ConcealPhase::Fade);
     assert_eq!(conceal_phase(5000, true), ConcealPhase::Hold);
 }
 
