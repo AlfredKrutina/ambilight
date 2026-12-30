@@ -82,8 +82,8 @@ export function SetupWizard({
     return () => {
       window.clearInterval(lease);
       if (previewTimer.current) window.clearTimeout(previewTimer.current);
-      api.wizard(false).catch(() => undefined);
       api.preview({ on: false }).catch(() => undefined);
+      api.wizard(false).catch(() => undefined);
     };
   }, []);
 

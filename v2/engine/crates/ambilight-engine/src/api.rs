@@ -813,6 +813,11 @@ async fn wizard_preview(
     if count == 0 || id.trim().is_empty() {
         return Json(json!({"ok": false, "error": "invalid preview"}));
     }
+    let wizard = engine.active_owner().await == ambilight_core::owner::LeaseOwner::Wizard;
+    let explicit_chase = body.chase_on.unwrap_or(false);
+    if !wizard && !explicit_chase {
+        return Json(json!({"ok": false, "error": "preview requires wizard or explicit chase"}));
+    }
     engine.refresh_wizard_lease().await;
     let mode = body.mode.unwrap_or_else(|| "layout".into());
     engine

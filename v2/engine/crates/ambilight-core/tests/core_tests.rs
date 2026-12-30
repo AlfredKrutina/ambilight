@@ -1120,3 +1120,19 @@ fn full_vs_delta_rle_compat_switch() {
     assert_eq!(compat_frame.flags & FLAG_DELTA_RLE, 0);
     assert_eq!(compat_frame.rgb, next.iter().flat_map(|p| p.iter().copied()).collect::<Vec<_>>());
 }
+
+#[test]
+fn v2_pong_is_not_classified_legacy() {
+    let b = parse_legacy_pong("ESP32_PONG|c0bc88|Ambilight_88|60|2.2.0|0|0|1", "10.0.0.2").unwrap();
+    assert!(b.v2);
+    let old = parse_legacy_pong("ESP32_PONG|1a2b3c|Ambilight_3c|60|1.13.0|0|0|1", "192.168.1.4").unwrap();
+    assert!(!old.v2);
+}
+
+#[test]
+fn wizard_lease_expires_after_nine_seconds() {
+    let mut lease = OwnerLease::default();
+    lease.acquire(LeaseOwner::Wizard, 1_000);
+    assert!(!lease.expire_wizard(1_000 + 8_999));
+    assert!(lease.expire_wizard(1_000 + 9_000));
+}

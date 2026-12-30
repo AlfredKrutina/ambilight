@@ -92,10 +92,9 @@ static void stream_task(void *arg) {
     socklen_t sl = sizeof(src);
     int n = recvfrom(sock, buf, sizeof(buf), 0, (struct sockaddr *)&src, &sl);
     if (n > 0) {
-      if (al_usb_recent()) {
-        continue;
+      if (!al_usb_recent()) {
+        dispatch(buf, n);
       }
-      dispatch(buf, n);
       /* Drain remaining datagrams so fragments are not lost. */
       while (1) {
         sl = sizeof(src);

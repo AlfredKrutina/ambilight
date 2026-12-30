@@ -345,7 +345,7 @@ export function CanvasWizard({
     const timer = window.setInterval(send, 40);
     return () => {
       window.clearInterval(timer);
-      if (!preview && !wizardHold) api.preview({ id: lampId, on: false }).catch(() => undefined);
+      api.preview({ id: lampId, on: false }).catch(() => undefined);
     };
   }, [lampId, leds, preview, running, pinLed, shape, variant, wizardHold, powerOn, closed, live]);
 

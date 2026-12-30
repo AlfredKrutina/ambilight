@@ -94,6 +94,14 @@ fn scan_loop(engine: Arc<Engine>) {
             if known.contains(&p.port_name) {
                 continue;
             }
+            let already_open = usb_ports()
+                .lock()
+                .map(|m| m.contains_key(&p.port_name))
+                .unwrap_or(false);
+            if already_open {
+                known.insert(p.port_name);
+                continue;
+            }
             if let Some(hit) = probe_port(&p.port_name) {
                 let path = p.port_name.clone();
                 let eng = engine.clone();

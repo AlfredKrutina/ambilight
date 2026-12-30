@@ -375,6 +375,8 @@ mod tests {
         let cfg: AppConfig = serde_json::from_str("{}").unwrap();
         assert!(!cfg.auto_switch);
         assert_eq!(cfg.saved_brightness, 40);
+        assert_eq!(cfg.stream_encoding, "compat");
+        assert!(!cfg.letterbox);
     }
 }
 

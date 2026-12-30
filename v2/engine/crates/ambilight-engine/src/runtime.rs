@@ -516,6 +516,11 @@ impl Engine {
                 }
             } else if cfg.auto_switch && blackout {
                 let _ = self.detector.lock().await.update(&input);
+            } else if !cfg.auto_switch && ui_mode == "screen" {
+                let mut cur = self.scene.lock().await;
+                if *cur != "home" {
+                    *cur = "neutral".into();
+                }
             }
             if now.saturating_sub(last_stats_ms) >= 1000 {
                 let proc = sample_process();
@@ -588,8 +593,10 @@ impl Engine {
                         .or_else(|| devices.into_iter().find(|d| d.v2))
                 };
                 if let Some(rec) = rec {
-                    if let Some(st) = crate::lamp::fetch_status(&rec).await {
-                        *self.lamp_stats.lock().await = st;
+                    if rec.ip.as_deref().is_some_and(|s| !s.is_empty()) {
+                        if let Some(st) = crate::lamp::fetch_status(&rec).await {
+                            *self.lamp_stats.lock().await = st;
+                        }
                     }
                 }
             }

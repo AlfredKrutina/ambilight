@@ -184,37 +184,13 @@ impl CaptureSession {
                 // DuplicateOutput fails while the lost interface is still alive.
                 self.dxgi = None;
                 self.release_wgc();
-                match dxgi::DxgiDup::open(mon) {
-                    Some(mut dup) => match dup.grab() {
-                        dxgi::Grab::Frame(frame) => {
-                            self.dxgi = Some(dup);
-                            Some(self.take_dxgi_frame(mon, frame))
-                        }
-                        dxgi::Grab::Unchanged => {
-                            // Recreate succeeded; first present is often not ready yet.
-                            self.dxgi = Some(dup);
-                            self.dxgi_fail_streak = 0;
-                            self.dxgi_fail_since_ms = 0;
-                            self.last_backend = "dxgi";
-                            Some(GrabResult::Unchanged)
-                        }
-                        dxgi::Grab::Lost(again) => {
-                            self.last_error = again;
-                            self.dxgi = None;
-                            self.dxgi_fail_streak = self.dxgi_fail_streak.saturating_add(1);
-                            if self.dxgi_backoff_ms == 0 {
-                                self.dxgi_backoff_ms = 100;
-                            }
-                            self.dxgi_next_retry_ms = self.last_now_ms.saturating_add(self.dxgi_backoff_ms);
-                            self.dxgi_backoff_ms = (self.dxgi_backoff_ms.saturating_mul(2)).min(1000).max(100);
-                            None
-                        }
-                    },
-                    None => {
-                        self.dxgi_fail_streak = self.dxgi_fail_streak.saturating_add(1);
-                        None
-                    }
+                if self.dxgi_backoff_ms == 0 {
+                    self.dxgi_backoff_ms = 100;
                 }
+                self.dxgi_next_retry_ms = self.last_now_ms.saturating_add(self.dxgi_backoff_ms);
+                self.dxgi_backoff_ms = (self.dxgi_backoff_ms.saturating_mul(2)).min(1000).max(100);
+                self.dxgi_fail_streak = self.dxgi_fail_streak.saturating_add(1);
+                None
             }
         }
     }

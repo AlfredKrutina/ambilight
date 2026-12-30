@@ -30,9 +30,9 @@ Unrelated dirty trees left untouched: `ambilight_desktop/`, `led_strip_monitor_p
 | 2 Transport / firmware | DONE | engine tests PASS; firmware `idf.py build` PASS; not flashed |
 | 3 Capture / Alt-Tab | DONE | engine/desktop tests PASS; GPU downscale skipped to keep LUT geometry |
 | 4 Tauri UI | DONE | typecheck PASS; Tauri `cargo check` PASS |
-| 5 Adversarial review | NOT STARTED | |
-| 6 Tests + QA checklist | NOT STARTED | |
-| 7 Handoff | NOT STARTED | |
+| 5 Adversarial review | DONE | CRITICAL/HIGH fixed; engine tests + typecheck PASS |
+| 6 Tests + QA checklist | DONE | core_tests 35 PASS; `QA_CHECKLIST.md` written |
+| 7 Handoff | DONE | firmware built, not flashed |
 
 ## Phase 0 completed steps
 
@@ -74,13 +74,22 @@ Unrelated dirty trees left untouched: `ambilight_desktop/`, `led_strip_monitor_p
 - Overlay turns itself off if `WDA_EXCLUDEFROMCAPTURE` fails; engine shuts overlay down on Ctrl+C.
 - GPU downscale was not rewritten: current D3D11 path maps full BGRA and the LUT depends on offset/depth geometry.
 
+## Phase 5–6 completed steps
+
+- Preview now requires wizard ownership or explicit chase, so a late wizard request cannot steal Screen.
+- DXGI ACCESS_LOST no longer reopens immediately; backoff is 100/250/500/1000 ms.
+- USB scan skips a COM port already held by the live stream.
+- Output loop no longer sends USB hello/status on the live COM port.
+- Turning `auto_switch` off resets leftover Gaming/Cinema scene to Neutral.
+- Firmware UDP drain still discards packets while USB is recent.
+
 ## Open risks
 
-1. Existing `%APPDATA%\AmbiLightV2\config.json` that already stores `"auto_switch": true` keeps Auto until the user turns it off. New/missing key defaults to false.
-2. Firmware wizard lease is still 500 ms until Phase 2.
-3. Live lamp previously reported fw `2.0.0` while source is `2.2.0`.
-4. Empty `saved_layout` can freeze Screen on fallback `[8,6,4]`.
-5. Capture/output split and firmware timeout change remain Phase 2–3.
+1. Existing `%APPDATA%\AmbiLightV2\config.json` that already stores `"auto_switch": true` keeps Auto until the user turns it off.
+2. Live lamp previously reported fw `2.0.0` while source is `2.2.0`. Compact path stays until the lamp is flashed to ≥ 2.1.
+3. Firmware is built but not flashed.
+4. GPU downscale was not rewritten.
+5. Screen Hz is still profile/governor based; USB 50–60 / Wi-Fi 30–40 split is not implemented.
 6. Hardware QA cannot be proven here.
 
 ## Build / test results
@@ -92,3 +101,8 @@ Phase 1:
 - Result: PASS. ambilight-core lib 16/16, core_tests 33/33, ambilight-engine 6/6.
 - Command: `npm run typecheck` in `v2/app`
 - Result: PASS (`tsc --noEmit`, exit 0).
+
+Phase 2–6:
+- Engine tests after review fixes: PASS (16 + 35 + 7 + 6).
+- `npm run typecheck`: PASS.
+- Firmware `idf.py build`: PASS. Not flashed.
