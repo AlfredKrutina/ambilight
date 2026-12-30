@@ -45,6 +45,7 @@ export type Status = {
   stream_mode?: string | null;
   lut_rect_count?: number | null;
   active_transport?: string | null;
+  capture_error?: string | null;
 };
 
 export type Device = {

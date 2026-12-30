@@ -12,9 +12,9 @@ export function ScanAreaCard({
   selectedId,
   onSelect,
   overlayOn,
-  ledZones,
+  ledZones: _ledZones,
   onOverlay,
-  onLedZones,
+  onLedZones: _onLedZones,
   onHighlight,
   onMargins,
 }: {
@@ -168,9 +168,6 @@ export function ScanAreaCard({
       <div className="scan-actions">
         <button type="button" className={`tiny${overlayOn ? " active" : ""}`} onClick={() => onOverlay(!overlayOn)}>
           {overlayOn ? t.scanOverlayOn : t.scanOverlay}
-        </button>
-        <button type="button" className={`tiny${ledZones ? " active" : ""}`} onClick={() => onLedZones(!ledZones)}>
-          {t.scanLedZones}
         </button>
       </div>
     </section>

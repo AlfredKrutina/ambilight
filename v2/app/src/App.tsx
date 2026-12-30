@@ -45,13 +45,12 @@ type Tab = "home" | "devices" | "settings";
 type Theme = "light" | "dark" | "auto";
 type Glass = "full" | "lite";
 type Mode = "light" | "screen" | "music";
-type StreamMode = "auto" | "full";
 type Scene = "movie" | "gaming" | "desktop" | "home" | "cinema" | "neutral";
 type MusicProfile = "pulse" | "spectrum" | "bass" | "ambient";
 type LightProfile = "warm" | "night" | "custom";
 
 const PREFS_KEY = "ambilight-v2-prefs";
-const POLL_MS = 125;
+const POLL_MS = 500;
 
 type Prefs = {
   lang: Lang;
@@ -103,7 +102,6 @@ export default function App() {
   const [energy, setEnergy] = useState(70);
   const [musicProfile, setMusicProfile] = useState<MusicProfile>("spectrum");
   const [lightProfile, setLightProfile] = useState<LightProfile>("custom");
-  const [streamMode, setStreamMode] = useState<StreamMode>("auto");
   const [status, setStatus] = useState<Status | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
   const [selected, setSelected] = useState<string>("");
@@ -268,7 +266,6 @@ export default function App() {
           if (s.light_profile === "warm" || s.light_profile === "night" || s.light_profile === "custom") {
             setLightProfile(s.light_profile);
           }
-          if (s.stream_mode === "full" || s.stream_mode === "auto") setStreamMode(s.stream_mode);
           if (s.selected) setSelected(s.selected);
         }
         if (ticks % 10 === 0) {
@@ -530,7 +527,17 @@ export default function App() {
             onClick={() => setShowStatus((v) => !v)}
           >
             <span className="dot" />
-            {engineOk ? t.online : t.offline}
+            {!engineOk
+              ? t.waitingEngine
+              : !power
+                ? t.poweredOff
+                : status?.capture_error
+                  ? t.recoveringCapture
+                  : status?.transport === "Usb" || status?.active_transport === "usb"
+                    ? t.runningUsb
+                    : status?.transport || status?.ip
+                      ? t.runningWifi
+                      : t.waitingLamp}
           </button>
           <IconBtn
             label={t.theme}
@@ -556,21 +563,6 @@ export default function App() {
               <div><span>{t.ledCount}</span><span>{selectedLamp && ledCountOrUnset(selectedLamp.led_count) ? `${selectedLamp.led_count}${selectedLamp.led_count_pending ? ` · ${t.pendingSync}` : ""}` : "—"}</span></div>
               <div><span>{t.txFps}</span><span>{txHz == null ? "—" : `${txHz} Hz`}</span></div>
               <div><span>{t.rxFps}</span><span>{rxHz == null ? "—" : rxHz === 0 ? t.rxZero : `${rxHz} Hz`}</span></div>
-              <div className="status-stream">
-                <span>{t.streamEncode}</span>
-                <LiquidSegmentedControl
-                  compact
-                  value={streamMode}
-                  onChange={(v) => {
-                    setStreamMode(v);
-                    api.streamMode(v).catch(() => undefined);
-                  }}
-                  options={[
-                    { id: "auto", label: t.streamAuto },
-                    { id: "full", label: t.streamFull },
-                  ]}
-                />
-              </div>
               <div><span>kbps</span><span>{status?.kbps ?? "—"}</span></div>
               <div><span>pkt B</span><span>{status?.avg_packet_bytes ?? "—"}</span></div>
               <div><span>delta</span><span>{status?.delta_ratio != null ? status.delta_ratio.toFixed(2) : "—"}</span></div>
@@ -774,24 +766,9 @@ export default function App() {
               </button>
               {(mode === "screen" || mode === "music") && (
                 <span className="diag-line">
-                  TX: {txHz == null ? "—" : txHz} Hz · RX: {rxHz == null ? "—" : rxHz} Hz
-                  {rxHz === 0 ? ` · ${t.rxZero}` : ""}
-                  {status?.last_drop_reason ? ` · ${status.last_drop_reason}` : ""}
-                  {status?.active_owner ? ` · ${status.active_owner}` : ""}
+                  {status?.transport === "Usb" || status?.active_transport === "usb" ? t.runningUsb : t.runningWifi}
                 </span>
               )}
-              <LiquidSegmentedControl
-                compact
-                value={streamMode}
-                onChange={(v) => {
-                  setStreamMode(v);
-                  api.streamMode(v).catch(() => undefined);
-                }}
-                options={[
-                  { id: "auto", label: t.streamAuto },
-                  { id: "full", label: t.streamFull },
-                ]}
-              />
             </div>
           </aside>
       </section>
@@ -1143,7 +1120,9 @@ const HeroStage = memo(function HeroStage({
           options={[
             { id: "light", ariaLabel: t.light, label: <><Lamp size={15} fill={mode === "light" ? "currentColor" : "none"} /><span>{t.light}</span></> },
             { id: "screen", ariaLabel: t.screen, label: <><Monitor size={15} fill={mode === "screen" ? "currentColor" : "none"} /><span>{t.screen}</span></> },
-            { id: "music", ariaLabel: t.music, label: <><Music size={15} fill={mode === "music" ? "currentColor" : "none"} /><span>{t.music}</span></> },
+            ...(mode === "music"
+              ? [{ id: "music" as const, ariaLabel: t.music, label: <><Music size={15} fill="currentColor" /><span>{t.music}</span></> }]
+              : []),
           ]}
         />
         {mode === "light" ? (
@@ -1322,28 +1301,6 @@ function SettingsView({
         <div className="settings-card">
           <h3>{t.behavior}</h3>
           <div className="row">
-            <div className="row-left">{t.startWin}</div>
-            <LiquidSwitch
-              label={t.startWin}
-              on={startWin}
-              onChange={(v) => {
-                setStartWin(v);
-                persist({ start_with_windows: v });
-              }}
-            />
-          </div>
-          <div className="row sub">
-            <div className="row-left">{t.startMin}</div>
-            <LiquidSwitch
-              label={t.startMin}
-              on={startMin}
-              onChange={(v) => {
-                setStartMin(v);
-                persist({ start_minimized: v });
-              }}
-            />
-          </div>
-          <div className="row">
             <div className="row-left">{t.autoSwitch}</div>
             <LiquidSwitch
               label={t.autoSwitch}
@@ -1354,20 +1311,6 @@ function SettingsView({
                 api.override(!v).catch(() => onFail());
               }}
             />
-          </div>
-          <div className="row">
-            <div className="row-left">{t.wake}</div>
-            <select
-              value={wake}
-              onChange={(e) => {
-                setWake(e.target.value);
-                persist({ wake: e.target.value });
-              }}
-            >
-              <option value="welcome">{t.wakeWelcome}</option>
-              <option value="restore">{t.wakeRestore}</option>
-              <option value="off">{t.wakeOff}</option>
-            </select>
           </div>
           <div className="row">
             <div className="row-left">
@@ -1426,25 +1369,6 @@ function SettingsView({
                   <option value="screen">{t.screen}</option>
                   <option value="music">{t.music}</option>
                 </select>
-              </div>
-              <div className="row row-stack">
-                <div className="row-left">{t.capture}</div>
-                <div className="capture-seg">
-                  <button
-                    type="button"
-                    className={`tiny${cfg?.capture === "simple" ? " active" : ""}`}
-                    onClick={() => persist({ capture: "simple" })}
-                  >
-                    {t.captureSimple}
-                  </button>
-                  <button
-                    type="button"
-                    className={`tiny${cfg?.capture !== "simple" ? " active" : ""}`}
-                    onClick={() => persist({ capture: "realistic" })}
-                  >
-                    {t.captureReal}
-                  </button>
-                </div>
               </div>
               <div className="row">
                 <div className="row-left">{t.briCap}</div>

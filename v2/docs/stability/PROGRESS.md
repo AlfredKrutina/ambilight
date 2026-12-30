@@ -29,7 +29,7 @@ Unrelated dirty trees left untouched: `ambilight_desktop/`, `led_strip_monitor_p
 | 1 Config / auto / wizard | DONE | engine tests PASS; `npm run typecheck` PASS |
 | 2 Transport / firmware | DONE | engine tests PASS; firmware `idf.py build` PASS; not flashed |
 | 3 Capture / Alt-Tab | DONE | engine/desktop tests PASS; GPU downscale skipped to keep LUT geometry |
-| 4 Tauri UI | NOT STARTED | |
+| 4 Tauri UI | DONE | typecheck PASS; Tauri `cargo check` PASS |
 | 5 Adversarial review | NOT STARTED | |
 | 6 Tests + QA checklist | NOT STARTED | |
 | 7 Handoff | NOT STARTED | |
