@@ -28,7 +28,7 @@ Unrelated dirty trees left untouched: `ambilight_desktop/`, `led_strip_monitor_p
 | 0 Audit + contract | DONE | commit `d4273c83` |
 | 1 Config / auto / wizard | DONE | engine tests PASS; `npm run typecheck` PASS |
 | 2 Transport / firmware | DONE | engine tests PASS; firmware `idf.py build` PASS; not flashed |
-| 3 Capture / Alt-Tab | NOT STARTED | |
+| 3 Capture / Alt-Tab | DONE | engine/desktop tests PASS; GPU downscale skipped to keep LUT geometry |
 | 4 Tauri UI | NOT STARTED | |
 | 5 Adversarial review | NOT STARTED | |
 | 6 Tests + QA checklist | NOT STARTED | |
@@ -64,6 +64,15 @@ Unrelated dirty trees left untouched: `ambilight_desktop/`, `led_strip_monitor_p
 - USB-Serial/JTAG console disabled so text logs do not share the binary stream port.
 - HTTP recv/send wait timeout 2 s.
 - USB-only status falls back to USB hello JSON.
+
+## Phase 3 completed steps
+
+- Capture runs in its own loop; output tick keeps sending even if DXGI stalls.
+- Static keepalive is 150 ms.
+- ACCESS_LOST holds the last good frame, retries with 100/250/500/1000 ms backoff, and falls back only after 4 s.
+- Non-BGRA DXGI formats drop the session instead of copying blindly.
+- Overlay turns itself off if `WDA_EXCLUDEFROMCAPTURE` fails; engine shuts overlay down on Ctrl+C.
+- GPU downscale was not rewritten: current D3D11 path maps full BGRA and the LUT depends on offset/depth geometry.
 
 ## Open risks
 

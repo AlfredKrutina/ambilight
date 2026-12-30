@@ -177,6 +177,10 @@ impl Engine {
         mdns::spawn_browse(self.clone());
         usb::spawn_scan_loop(self.clone());
         crate::ha::spawn(self.clone());
+        let capture = self.clone();
+        tokio::spawn(async move {
+            capture.capture_loop().await;
+        });
         let this = self.clone();
         tokio::spawn(async move {
             this.tick_loop().await;
@@ -549,91 +553,7 @@ impl Engine {
                 ambilight_desktop::start_loopback();
             }
             let need_capture = !blackout && ui_mode == "screen";
-            if need_capture {
-                let ids: Vec<String> = monitors.iter().map(|m| m.monitor_stable_id.clone()).collect();
-                let mut frames = self.last_frames.lock().await.clone();
-                let mut letterbox_dirty = false;
-                let mut got_new = false;
-                for mon in &monitors {
-                    last_monitor = mon.monitor_stable_id.clone();
-                    let grabbed = {
-                        let mut cap = self.capture.lock().await;
-                        cap.retain_ids(&ids);
-                        let frame = cap.grab_if_needed(mon, now);
-                        *self.capture_backend.lock().await = cap.backend();
-                        frame
-                    };
-                    if grabbed.is_some() {
-                        got_new = true;
-                    }
-                    let frame = grabbed.or_else(|| {
-                        frames
-                            .iter()
-                            .find(|(id, _)| id == &mon.monitor_stable_id)
-                            .map(|(_, f)| f.clone())
-                    });
-                    if let Some(frame) = frame {
-                        if monitors.first().map(|m| m.monitor_stable_id.as_str())
-                            == Some(mon.monitor_stable_id.as_str())
-                        {
-                            let before = {
-                                let lb = self.letterbox.lock().await;
-                                (lb.top, lb.bottom, lb.left, lb.right)
-                            };
-                            if cfg.letterbox && profile.crop_letterbox() {
-                                self.letterbox.lock().await.update(
-                                    &frame.rgb,
-                                    frame.w,
-                                    frame.h,
-                                    now,
-                                    true,
-                                );
-                            } else if cfg.letterbox {
-                                self.letterbox.lock().await.update(
-                                    &frame.rgb,
-                                    frame.w,
-                                    frame.h,
-                                    now,
-                                    false,
-                                );
-                            }
-                            let after = {
-                                let lb = self.letterbox.lock().await;
-                                (lb.top, lb.bottom, lb.left, lb.right)
-                            };
-                            if before != after {
-                                letterbox_dirty = true;
-                            }
-                            last_frame = Some(frame.clone());
-                        }
-                        if let Some(slot) = frames.iter_mut().find(|(id, _)| id == &mon.monitor_stable_id)
-                        {
-                            slot.1 = frame;
-                        } else {
-                            frames.push((mon.monitor_stable_id.clone(), frame));
-                        }
-                    }
-                }
-                *self.last_frames.lock().await = frames;
-                if letterbox_dirty {
-                    self.rebuild_lut().await;
-                }
-                if got_new {
-                    let mut pipe = self.pipe.lock().await;
-                    if pipe.capture_window_ms == 0 {
-                        pipe.capture_window_ms = now;
-                    }
-                    pipe.capture_window_n = pipe.capture_window_n.saturating_add(1);
-                    if now.saturating_sub(pipe.capture_window_ms) >= 1000 {
-                        pipe.capture_fps = pipe.capture_window_n;
-                        pipe.capture_window_n = 0;
-                        pipe.capture_window_ms = now;
-                    }
-                }
-                if self.lut.lock().await.leds.iter().all(|l| l.rect.is_none()) {
-                    self.rebuild_lut().await;
-                }
-            }
+            let _ = (need_capture, last_frame.as_ref(), last_monitor.as_str(), profile);
             if self.selected_id.lock().await.is_none() {
                 let devices = self.registry.lock().await.list();
                 if let Some(dev) = devices
@@ -681,6 +601,97 @@ impl Engine {
                 80
             };
             tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
+        }
+    }
+
+    async fn capture_loop(&self) {
+        let mut last_monitors_ms = 0u64;
+        let mut monitors = list_monitors();
+        loop {
+            let now = now_ms();
+            let ui_mode = self.ui_mode.lock().await.clone();
+            let cfg = crate::config::load();
+            if now.saturating_sub(last_monitors_ms) >= 1000 {
+                last_monitors_ms = now;
+                monitors = list_monitors();
+            }
+            if ui_mode == "screen" || ui_mode == "pc" {
+                let ids: Vec<String> = monitors.iter().map(|m| m.monitor_stable_id.clone()).collect();
+                let mut frames = self.last_frames.lock().await.clone();
+                let mut letterbox_dirty = false;
+                let mut got_new = false;
+                let profile = if cfg.auto_switch {
+                    self.detector.lock().await.screen_profile()
+                } else {
+                    ScreenProfile::Neutral
+                };
+                for mon in &monitors {
+                    let grabbed = {
+                        let mut cap = self.capture.lock().await;
+                        cap.retain_ids(&ids);
+                        let frame = cap.grab_if_needed(mon, now);
+                        *self.capture_backend.lock().await = cap.backend();
+                        frame
+                    };
+                    if grabbed.is_some() {
+                        got_new = true;
+                    }
+                    let frame = grabbed.or_else(|| {
+                        frames
+                            .iter()
+                            .find(|(id, _)| id == &mon.monitor_stable_id)
+                            .map(|(_, f)| f.clone())
+                    });
+                    if let Some(frame) = frame {
+                        if monitors.first().map(|m| m.monitor_stable_id.as_str())
+                            == Some(mon.monitor_stable_id.as_str())
+                            && cfg.letterbox
+                        {
+                            let before = {
+                                let lb = self.letterbox.lock().await;
+                                (lb.top, lb.bottom, lb.left, lb.right)
+                            };
+                            self.letterbox.lock().await.update(
+                                &frame.rgb,
+                                frame.w,
+                                frame.h,
+                                now,
+                                profile.crop_letterbox(),
+                            );
+                            let after = {
+                                let lb = self.letterbox.lock().await;
+                                (lb.top, lb.bottom, lb.left, lb.right)
+                            };
+                            if before != after {
+                                letterbox_dirty = true;
+                            }
+                        }
+                        if let Some(slot) = frames.iter_mut().find(|(id, _)| id == &mon.monitor_stable_id)
+                        {
+                            slot.1 = frame;
+                        } else {
+                            frames.push((mon.monitor_stable_id.clone(), frame));
+                        }
+                    }
+                }
+                *self.last_frames.lock().await = frames;
+                if letterbox_dirty || self.lut.lock().await.leds.iter().all(|l| l.rect.is_none()) {
+                    self.rebuild_lut().await;
+                }
+                if got_new {
+                    let mut pipe = self.pipe.lock().await;
+                    if pipe.capture_window_ms == 0 {
+                        pipe.capture_window_ms = now;
+                    }
+                    pipe.capture_window_n = pipe.capture_window_n.saturating_add(1);
+                    if now.saturating_sub(pipe.capture_window_ms) >= 1000 {
+                        pipe.capture_fps = pipe.capture_window_n;
+                        pipe.capture_window_n = 0;
+                        pipe.capture_window_ms = now;
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(16)).await;
         }
     }
 

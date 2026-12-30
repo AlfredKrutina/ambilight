@@ -26,6 +26,10 @@ pub struct CaptureSession {
     monitor_id: String,
     bgra_scratch: Vec<u8>,
     dxgi_fail_streak: u8,
+    dxgi_fail_since_ms: u64,
+    dxgi_next_retry_ms: u64,
+    dxgi_backoff_ms: u64,
+    last_now_ms: u64,
     #[cfg(windows)]
     dxgi: Option<dxgi::DxgiDup>,
     #[cfg(windows)]
@@ -125,6 +129,9 @@ impl CaptureSession {
 
     #[cfg(windows)]
     fn grab_dxgi(&mut self, mon: &MonitorInfo) -> Option<GrabResult> {
+        if self.dxgi.is_none() && self.last_now_ms < self.dxgi_next_retry_ms {
+            return None;
+        }
         if self.dxgi.is_none() {
             match dxgi::DxgiDup::open(mon) {
                 Some(dup) => {
@@ -133,6 +140,14 @@ impl CaptureSession {
                 }
                 None => {
                     self.dxgi_fail_streak = self.dxgi_fail_streak.saturating_add(1);
+                    if self.dxgi_fail_since_ms == 0 {
+                        self.dxgi_fail_since_ms = self.last_now_ms.max(1);
+                    }
+                    if self.dxgi_backoff_ms == 0 {
+                        self.dxgi_backoff_ms = 100;
+                    }
+                    self.dxgi_next_retry_ms = self.last_now_ms.saturating_add(self.dxgi_backoff_ms);
+                    self.dxgi_backoff_ms = (self.dxgi_backoff_ms.saturating_mul(2)).min(1000).max(100);
                     self.last_error = format!(
                         "DXGI DuplicateOutput failed for {}",
                         mon.monitor_stable_id
@@ -149,11 +164,17 @@ impl CaptureSession {
             dxgi::Grab::Frame(frame) => Some(self.take_dxgi_frame(mon, frame)),
             dxgi::Grab::Unchanged => {
                 self.dxgi_fail_streak = 0;
+                self.dxgi_fail_since_ms = 0;
+                self.dxgi_next_retry_ms = 0;
+                self.dxgi_backoff_ms = 100;
                 self.last_backend = "dxgi";
                 self.release_wgc();
                 Some(GrabResult::Unchanged)
             }
             dxgi::Grab::Lost(reason) => {
+                if self.dxgi_fail_since_ms == 0 {
+                    self.dxgi_fail_since_ms = self.last_now_ms.max(1);
+                }
                 self.last_error = reason.clone();
                 tracing::warn!(
                     monitor = %mon.monitor_stable_id,
@@ -173,6 +194,7 @@ impl CaptureSession {
                             // Recreate succeeded; first present is often not ready yet.
                             self.dxgi = Some(dup);
                             self.dxgi_fail_streak = 0;
+                            self.dxgi_fail_since_ms = 0;
                             self.last_backend = "dxgi";
                             Some(GrabResult::Unchanged)
                         }
@@ -180,6 +202,11 @@ impl CaptureSession {
                             self.last_error = again;
                             self.dxgi = None;
                             self.dxgi_fail_streak = self.dxgi_fail_streak.saturating_add(1);
+                            if self.dxgi_backoff_ms == 0 {
+                                self.dxgi_backoff_ms = 100;
+                            }
+                            self.dxgi_next_retry_ms = self.last_now_ms.saturating_add(self.dxgi_backoff_ms);
+                            self.dxgi_backoff_ms = (self.dxgi_backoff_ms.saturating_mul(2)).min(1000).max(100);
                             None
                         }
                     },
@@ -212,6 +239,7 @@ impl CaptureSession {
             }
             other => {
                 self.dxgi_fail_streak = 0;
+                self.dxgi_fail_since_ms = 0;
                 self.release_wgc();
                 other
             }
@@ -221,7 +249,12 @@ impl CaptureSession {
     #[cfg(windows)]
     fn hold_or_fallback(&mut self, mon: &MonitorInfo) -> GrabResult {
         // Alt-Tab / desktop switch: keep the last good frame while DXGI is recreated.
-        if self.dxgi_fail_streak < 8 {
+        let failing_ms = if self.dxgi_fail_since_ms == 0 {
+            0
+        } else {
+            self.last_now_ms.saturating_sub(self.dxgi_fail_since_ms)
+        };
+        if failing_ms < 4000 {
             if let Some(prev) = self.last_frame.clone() {
                 if !prev.rgb.is_empty() || !prev.bgra.is_empty() {
                     return GrabResult::Unchanged;
@@ -263,9 +296,10 @@ impl CaptureSession {
 
     /// Returns None when the frame is unchanged and keepalive is not due.
     pub fn grab_if_needed(&mut self, mon: &MonitorInfo, now_ms: u64) -> Option<FrameRgb> {
+        self.last_now_ms = now_ms;
         match self.grab_ex(mon) {
             GrabResult::Unchanged => {
-                let keepalive = now_ms.saturating_sub(self.last_keepalive_ms) >= 1000;
+                let keepalive = now_ms.saturating_sub(self.last_keepalive_ms) >= 150;
                 if keepalive {
                     self.last_keepalive_ms = now_ms;
                     self.last_frame.clone()
@@ -284,7 +318,7 @@ impl CaptureSession {
                     return None;
                 }
                 let hash = hash_frame(&frame);
-                let keepalive = now_ms.saturating_sub(self.last_keepalive_ms) >= 1000;
+                let keepalive = now_ms.saturating_sub(self.last_keepalive_ms) >= 150;
                 if hash == self.last_hash && !keepalive {
                     return None;
                 }
@@ -585,6 +619,10 @@ mod dxgi {
             };
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             tex.GetDesc(&mut desc);
+            if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+                let _ = self.dupl.ReleaseFrame();
+                return Grab::Lost(format!("DXGI format changed to {:?}", desc.Format));
+            }
             if self.staging.is_none() || self.staging_w != desc.Width || self.staging_h != desc.Height
             {
                 let staging_desc = D3D11_TEXTURE2D_DESC {

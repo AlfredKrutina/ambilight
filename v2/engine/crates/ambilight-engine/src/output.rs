@@ -379,7 +379,7 @@ pub async fn push_lights(engine: &Engine) {
         let unchanged = ui_mode != "light"
             && ui_mode != "music"
             && rgb == *engine.last_rgb.lock().await;
-        if unchanged && now.saturating_sub(last_ms) < 1000 {
+        if unchanged && now.saturating_sub(last_ms) < 150 {
             engine.pipe.lock().await.last_drop_reason = "unchanged_hold".into();
             continue;
         }

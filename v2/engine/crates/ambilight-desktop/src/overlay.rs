@@ -403,6 +403,12 @@ mod win {
 
         AFFINITY_OK.store(affinity_ok, Ordering::SeqCst);
         *WARNING.lock().unwrap_or_else(|e| e.into_inner()) = warning;
+        if !affinity_ok {
+            destroy_all();
+            ON.store(false, Ordering::SeqCst);
+            tracing::error!("overlay disabled because capture exclusion failed");
+            return;
+        }
         ON.store(true, Ordering::SeqCst);
         request_paint();
     }

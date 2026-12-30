@@ -78,6 +78,12 @@ async fn main() -> anyhow::Result<()> {
     let addr = SocketAddr::from(([127, 0, 0, 1], 17820));
     tracing::info!(%addr, minimized, sim, "engine HTTP listening");
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+    tokio::select! {
+        result = axum::serve(listener, app) => {
+            result?;
+        }
+        _ = tokio::signal::ctrl_c() => {}
+    }
+    ambilight_desktop::shutdown_overlay();
     Ok(())
 }
