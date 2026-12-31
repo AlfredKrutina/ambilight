@@ -105,7 +105,9 @@ impl DeviceRegistry {
         let locked_led = self.host_led.get(&canonical).copied();
         match self.by_id.get_mut(&canonical) {
             Some(existing) => {
-                if !beacon.fw.is_empty() {
+                if !beacon.fw.is_empty()
+                    && (existing.fw.is_empty() || fw_not_older(&beacon.fw, &existing.fw))
+                {
                     existing.fw = beacon.fw;
                 }
                 if beacon.led_count != 0 {
@@ -333,4 +335,16 @@ fn merge_record(dst: &mut DeviceRecord, src: DeviceRecord) {
     if dst.rssi == 0 {
         dst.rssi = src.rssi;
     }
+}
+
+fn fw_tuple(fw: &str) -> (u32, u32, u32) {
+    let mut parts = fw.split('.');
+    let major = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    (major, minor, patch)
+}
+
+fn fw_not_older(incoming: &str, existing: &str) -> bool {
+    fw_tuple(incoming) >= fw_tuple(existing)
 }

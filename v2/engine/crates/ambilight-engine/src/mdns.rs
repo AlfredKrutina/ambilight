@@ -32,7 +32,7 @@ pub fn spawn_browse(engine: Arc<Engine>) {
                     .unwrap_or_default();
                 let fw = info
                     .get_property_val_str("fw")
-                    .unwrap_or("2.0.0")
+                    .unwrap_or("")
                     .to_string();
                 let beacon = Beacon {
                     id: DeviceId::new(id),

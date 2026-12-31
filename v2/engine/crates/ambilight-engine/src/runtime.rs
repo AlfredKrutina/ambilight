@@ -834,7 +834,7 @@ impl Engine {
                 let beacon = ambilight_core::protocol::Beacon {
                     id: id.clone(),
                     legacy_id: hit.legacy_id.clone().or(existing.legacy_id),
-                    fw: if hit.fw.is_empty() { existing.fw } else { hit.fw.clone() },
+                    fw: prefer_fw(&existing.fw, &hit.fw),
                     led_count: if hit.led_count == 0 {
                         existing.led_count
                     } else {
@@ -1203,6 +1203,25 @@ mod setup_tests {
             .cloned()
             .unwrap();
         assert_eq!(rec.led_count, 106);
+    }
+}
+
+fn fw_tuple(fw: &str) -> (u32, u32, u32) {
+    let mut parts = fw.split('.');
+    let major = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    (major, minor, patch)
+}
+
+fn prefer_fw(existing: &str, incoming: &str) -> String {
+    if incoming.is_empty() {
+        return existing.to_string();
+    }
+    if existing.is_empty() || fw_tuple(incoming) >= fw_tuple(existing) {
+        incoming.to_string()
+    } else {
+        existing.to_string()
     }
 }
 

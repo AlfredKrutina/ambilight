@@ -44,7 +44,8 @@ pub fn send_usb_stream(
     flags: u8,
 ) -> std::io::Result<()> {
     with_port(path, |port| {
-        if uses_v21_protocol(&rec.fw) {
+        // V2 lamps without a hello fw must still get COBS frames. Compact USB is only for explicit 2.0.x.
+        if rec.v2 && (rec.fw.is_empty() || uses_v21_protocol(&rec.fw)) {
             static USB_SEQ: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(1);
             let seq = USB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed).max(1);
             let mut blob = Vec::new();
@@ -184,7 +185,7 @@ fn probe_port(name: &str) -> Option<UsbHit> {
     let v2 = id.starts_with("al-") || text.contains("ALV2") || text.contains("\"v2\"");
     let fw = parse_json_str(&text, "fw").unwrap_or_else(|| {
         if v2 {
-            "2.0.0".into()
+            String::new()
         } else {
             "legacy".into()
         }
@@ -296,5 +297,22 @@ mod tests {
         assert_eq!(ambilight_core::sanitize_led_count(2000), 0);
         assert_eq!(ambilight_core::sanitize_led_count(-5), 0);
         assert_eq!(ambilight_core::sanitize_led_count(120), 120);
+    }
+
+    #[test]
+    fn v2_usb_without_hello_fw_does_not_assume_2_0_0() {
+        let text = "\u{00bb}ALV2 al-d4cbada4\n";
+        assert!(parse_json_str(text, "fw").is_none());
+        let v2 = text.contains("ALV2");
+        let fw = parse_json_str(text, "fw").unwrap_or_else(|| {
+            if v2 {
+                String::new()
+            } else {
+                "legacy".into()
+            }
+        });
+        assert!(fw.is_empty());
+        assert!(ambilight_core::stream::uses_v21_protocol("2.3.0"));
+        assert!(!ambilight_core::stream::uses_v21_protocol("2.0.0"));
     }
 }
