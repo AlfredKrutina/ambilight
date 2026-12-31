@@ -114,6 +114,8 @@ async fn status(State(engine): State<Arc<Engine>>) -> Json<Value> {
         "capture": *engine.capture_backend.lock().await,
         "ui_mode": ui_mode,
         "scene": scene,
+        "performance": config::load().performance,
+        "auto_switch": config::load().auto_switch,
         "color": color,
         "kelvin": kelvin,
         "auto_paused": auto_paused,

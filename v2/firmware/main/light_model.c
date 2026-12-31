@@ -207,7 +207,7 @@ static void render_once(void) {
   uint32_t age_ms = 0;
   if (s_streaming && s_last_stream_us) {
     age_ms = (uint32_t)((now - s_last_stream_us) / 1000);
-    if (age_ms > s_stats.max_gap_ms) {
+    if (age_ms <= AL_STREAM_HOLD_MS && age_ms > s_stats.max_gap_ms) {
       s_stats.max_gap_ms = age_ms;
     }
   }
@@ -580,7 +580,7 @@ void al_light_submit_stream(const uint8_t *rgb, uint16_t count, uint16_t offset,
   now = esp_timer_get_time();
   if (s_last_stream_us) {
     uint32_t gap = (uint32_t)((now - s_last_stream_us) / 1000);
-    if (gap > s_stats.max_gap_ms) {
+    if (gap <= AL_STREAM_HOLD_MS && gap > s_stats.max_gap_ms) {
       s_stats.max_gap_ms = gap;
     }
     if (gap > 120) {

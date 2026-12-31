@@ -516,11 +516,6 @@ impl Engine {
                 }
             } else if cfg.auto_switch && blackout {
                 let _ = self.detector.lock().await.update(&input);
-            } else if !cfg.auto_switch && ui_mode == "screen" {
-                let mut cur = self.scene.lock().await;
-                if *cur != "home" {
-                    *cur = "neutral".into();
-                }
             }
             if now.saturating_sub(last_stats_ms) >= 1000 {
                 let proc = sample_process();
@@ -538,15 +533,35 @@ impl Engine {
                 last_monitors_ms = now;
                 monitors = list_monitors();
             }
+            let scene_now = self.scene.lock().await.clone();
             let profile = if ui_mode == "screen" && cfg.auto_switch {
                 self.detector.lock().await.screen_profile()
+            } else if scene_now == "gaming" {
+                ScreenProfile::Gaming
+            } else if scene_now == "cinema" || scene_now == "movie" {
+                ScreenProfile::Cinema
             } else {
                 ScreenProfile::Neutral
             };
             let gov_hz = self.governor.lock().await.target_hz();
+            let usb_live = {
+                let devices = self.registry.lock().await.list();
+                let selected = self.selected_id.lock().await.clone();
+                devices.iter().any(|d| {
+                    selected.as_ref().is_some_and(|id| d.id.0 == *id) && d.usb_path.as_ref().is_some_and(|p| !p.is_empty())
+                })
+            };
             let preview_on = self.preview.lock().await.active;
             let hz = if preview_on {
                 20
+            } else if ui_mode == "screen" && (scene_now == "gaming" || !cfg.auto_switch) {
+                if cfg.performance == "eco" && scene_now != "gaming" {
+                    20
+                } else if usb_live {
+                    60
+                } else {
+                    40
+                }
             } else if ui_mode == "screen" {
                 profile.target_hz(gov_hz).max(1) as u64
             } else if ui_mode == "music" {

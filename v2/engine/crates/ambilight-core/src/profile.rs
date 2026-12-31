@@ -194,7 +194,11 @@ pub fn apply_profile_rgb(
         sampled
     };
     let smoothed = ema_rgb(prev, &graded, dt_ms, profile.ema_ms());
-    apply_dark_deadzone(prev, smoothed)
+    if profile == ScreenProfile::Gaming {
+        smoothed
+    } else {
+        apply_dark_deadzone(prev, smoothed)
+    }
 }
 
 fn apply_dark_deadzone(prev: &[[u8; 3]], next: Vec<[u8; 3]>) -> Vec<[u8; 3]> {
