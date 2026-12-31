@@ -138,7 +138,7 @@ export function ScanAreaCard({
             snaps={[]}
             magnet={0}
             wheelStep={1}
-            format={(v) => `${v.toFixed(1)}%`}
+            format={(v) => `${Math.round(v)}%`}
             ariaLabel={t.scanOffset}
             onChange={(v) => {
               if (!mon) return;
@@ -156,7 +156,7 @@ export function ScanAreaCard({
             snaps={[]}
             magnet={0}
             wheelStep={1}
-            format={(v) => `${v.toFixed(1)}%`}
+            format={(v) => `${Math.round(v)}%`}
             ariaLabel={t.scanDepth}
             onChange={(v) => {
               if (!mon) return;

@@ -103,6 +103,7 @@ export default function App() {
   const [musicProfile, setMusicProfile] = useState<MusicProfile>("spectrum");
   const [lightProfile, setLightProfile] = useState<LightProfile>("custom");
   const [status, setStatus] = useState<Status | null>(null);
+  const autoSwitch = status?.auto_switch === true;
   const [devices, setDevices] = useState<Device[]>([]);
   const [selected, setSelected] = useState<string>("");
   const [showStatus, setShowStatus] = useState(false);
@@ -124,6 +125,7 @@ export default function App() {
   const holdPower = useRef<boolean | null>(null);
   const holdMode = useRef<Mode | null>(null);
   const holdBri = useRef<number | null>(null);
+  const briHoldUntil = useRef(0);
   const holdScene = useRef<Scene | null>(null);
   const t = copy[lang];
   const applied = resolveTheme(theme);
@@ -224,7 +226,7 @@ export default function App() {
             setPower(s.power);
             if (s.power === holdPower.current) holdPower.current = null;
           }
-          if (!dragging.current && (!holding || holdBri.current === null || s.brightness === holdBri.current)) {
+          if (!dragging.current && Date.now() >= briHoldUntil.current && (!holding || holdBri.current === null || s.brightness === holdBri.current)) {
             setBri(s.brightness);
             if (s.brightness === holdBri.current) holdBri.current = null;
           }
@@ -372,8 +374,10 @@ export default function App() {
       .monitors()
       .then((list) => {
         if (!list.length) return;
+        const usable = list.filter((m) => m.logical_w >= 1280 || m.logical_h >= 720);
+        const shown = usable.length ? usable : list;
         setMonitors(
-          list.map((m, i) => ({
+          shown.map((m, i) => ({
             id: m.monitor_stable_id || `mon-${i}`,
             x: 24,
             y: 40,
@@ -386,7 +390,7 @@ export default function App() {
             resolution: `${m.logical_w}×${m.logical_h}`,
           })),
         );
-        setScanMon((cur) => cur || list[0].monitor_stable_id || "mon-0");
+        setScanMon((cur) => cur || shown[0].monitor_stable_id || "mon-0");
       })
       .catch(() => undefined);
   }, [engineOk]);
@@ -514,12 +518,12 @@ export default function App() {
           <button
             className={`power-btn power-toggle${power ? " on" : " off"}`}
             title={power ? t.off : t.on}
-            aria-label={power ? t.off : t.on}
+            aria-label={power ? t.poweredOn : t.poweredOff}
             aria-pressed={power}
             onClick={togglePower}
           >
             <Power size={16} fill={power ? "currentColor" : "none"} />
-            <span>{power ? t.off : t.on}</span>
+            <span>{power ? t.poweredOn : t.poweredOff}</span>
           </button>
           <button
             className={`online-pill glass-pill${engineOk ? "" : " off"}`}
@@ -600,6 +604,7 @@ export default function App() {
             onPower={togglePower}
             onBri={(v) => {
               holdBri.current = v;
+              briHoldUntil.current = Date.now() + 300;
               armHold();
               setBri(v);
             }}
@@ -697,6 +702,7 @@ export default function App() {
                     name={t.neutral}
                     datum=""
                     icon={<Monitor size={22} />}
+                    hint={{ title: t.neutral, body: t.hintNeutral, hz: `${t.hintHz}: ${status?.performance === "eco" ? 20 : 60}`, ema: `${t.hintEma}: 50 ms`, bars: `${t.hintBars}: ${t.no}`, fast: false }}
                     onClick={() => onScene("neutral")}
                   />
                   <SceneCard
@@ -704,6 +710,7 @@ export default function App() {
                     name={t.gaming}
                     datum=""
                     icon={<Gamepad2 size={22} />}
+                    hint={{ title: t.gaming, body: t.hintGaming, hz: `${t.hintHz}: 60`, ema: `${t.hintEma}: 0 ms`, bars: `${t.hintBars}: ${t.no}`, fast: true }}
                     onClick={() => onScene("gaming")}
                   />
                   <SceneCard
@@ -711,6 +718,7 @@ export default function App() {
                     name={t.cinema}
                     datum=""
                     icon={<Clapperboard size={22} />}
+                    hint={{ title: t.cinema, body: t.hintCinema, hz: `${t.hintHz}: 30`, ema: `${t.hintEma}: 130 ms`, bars: `${t.hintBars}: ${t.yes}`, fast: false }}
                     onClick={() => onScene("cinema")}
                   />
                   <SceneCard
@@ -723,7 +731,8 @@ export default function App() {
                 </>
               )}
             </div>
-            <div className="auto-card">
+            <div className={`auto-card${autoSwitch ? "" : " auto-card-quiet"}`}>
+              {autoSwitch ? (
               <span>
                 {engineOk
                   ? `${autoPaused ? t.manual : t.auto} · ${
@@ -731,21 +740,22 @@ export default function App() {
                     }`
                   : t.offline}
               </span>
+              ) : null}
               <div style={{ display: "flex", gap: 6 }}>
                 {legacy && (
                   <button className="tiny" onClick={() => runOta()} disabled={otaBusy}>
                     {otaBusy ? t.otaRunning : t.upgrade}
                   </button>
                 )}
-                {autoPaused && mode === "screen" ? (
+                {autoSwitch && autoPaused && mode === "screen" ? (
                   <button className="tiny" onClick={() => api.override(false).catch(() => fail())}>
                     {t.backToAuto}
                   </button>
-                ) : autoPaused ? (
+                ) : autoSwitch && autoPaused ? (
                   <button className="tiny" onClick={() => api.override(false).catch(() => fail())}>
                     {t.resume}
                   </button>
-                ) : (
+                ) : autoSwitch ? (
                   <button
                     className="tiny icon-only"
                     title={t.pauseAuto}
@@ -754,7 +764,7 @@ export default function App() {
                   >
                     <Pause size={14} />
                   </button>
-                )}
+                ) : null}
               </div>
               <button
                 className={`tiny icon-only${overlayOn ? " active" : ""}`}
@@ -1059,13 +1069,22 @@ const HeroStage = memo(function HeroStage({
   }, [bri, dragging]);
 
   const sendBri = (v: number) => {
-    pending.current = v;
-    setLocalBri(v);
+    const next = Math.round(v);
+    pending.current = next;
+    setLocalBri(next);
+    dragging.current = true;
     if (ipcTimer.current) window.clearTimeout(ipcTimer.current);
     ipcTimer.current = window.setTimeout(() => {
-      api.brightness(v).catch(() => onFail(() => api.brightness(v).catch(() => undefined)));
-      onBri(v);
-    }, 100);
+      api.brightness(next).catch(() => onFail(() => api.brightness(next).catch(() => undefined)));
+      onBri(next);
+    }, 70);
+  };
+  const finishBri = (v: number) => {
+    const next = Math.round(v);
+    if (ipcTimer.current) window.clearTimeout(ipcTimer.current);
+    api.brightness(next).catch(() => onFail(() => api.brightness(next).catch(() => undefined)));
+    onBri(next);
+    dragging.current = false;
   };
 
   const txLabel = txHz == null ? "—" : String(txHz);
@@ -1102,7 +1121,7 @@ const HeroStage = memo(function HeroStage({
           onClick={onPower}
         >
           <Power size={16} fill={power ? "currentColor" : "none"} />
-          <span>{power ? t.on : t.off}</span>
+          <span>{power ? t.poweredOn : t.poweredOff}</span>
         </button>
       </div>
       <div className="hero-center">
@@ -1111,6 +1130,10 @@ const HeroStage = memo(function HeroStage({
           disabled={!engineOk}
           ariaLabel={t.brightness}
           onChange={sendBri}
+          onDragStart={() => {
+            dragging.current = true;
+          }}
+          onDragEnd={finishBri}
         />
       </div>
       <div className="hero-bottom">
@@ -1156,21 +1179,67 @@ function SceneCard({
   name,
   datum,
   icon,
+  hint,
   onClick,
 }: {
   active: boolean;
   name: string;
   datum: string;
   icon: ReactNode;
+  hint?: { title: string; body: string; hz: string; ema: string; bars: string; fast: boolean };
   onClick: () => void;
 }) {
+  const [tip, setTip] = useState<{ x: number; y: number } | null>(null);
+  const timer = useRef<number | null>(null);
+  const origin = useRef({ x: 0, y: 0 });
+  const clear = () => {
+    if (timer.current) window.clearTimeout(timer.current);
+    timer.current = null;
+    setTip(null);
+  };
   return (
-    <button className={`scene${active ? " active" : ""}`} onClick={onClick} aria-pressed={active} aria-label={name}>
+    <button
+      className={`scene${active ? " active" : ""}`}
+      onClick={() => {
+        clear();
+        onClick();
+      }}
+      aria-pressed={active}
+      aria-label={name}
+      onPointerEnter={(e) => {
+        if (!hint) return;
+        origin.current = { x: e.clientX, y: e.clientY };
+        const rect = e.currentTarget.getBoundingClientRect();
+        timer.current = window.setTimeout(() => {
+          const x = Math.min(window.innerWidth - 220, Math.max(8, rect.left));
+          const y = Math.max(8, rect.top - 118);
+          setTip({ x, y });
+        }, 550);
+      }}
+      onPointerMove={(e) => {
+        if (!tip && !timer.current) return;
+        const dx = e.clientX - origin.current.x;
+        const dy = e.clientY - origin.current.y;
+        if (dx * dx + dy * dy > 64) clear();
+      }}
+      onPointerLeave={clear}
+      onFocus={() => undefined}
+    >
       <span className="scene-top">
         {icon}
       </span>
       <strong>{name}</strong>
       <span>{datum}</span>
+      {tip && hint && (
+        <span className="preset-tip" style={{ left: tip.x, top: tip.y }}>
+          <strong>{hint.title}</strong>
+          <em>{hint.body}</em>
+          <span>{hint.hz}</span>
+          <span>{hint.ema}</span>
+          <span>{hint.bars}</span>
+          <i className={hint.fast ? "curve fast" : "curve"} />
+        </span>
+      )}
     </button>
   );
 }

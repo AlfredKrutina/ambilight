@@ -57,11 +57,12 @@ export function GlassSlider({
       const el = track.current;
       if (!el) return value;
       const r = el.getBoundingClientRect();
+      if (clientX <= r.left) return min;
+      if (clientX >= r.right) return max;
       const ratio = clamp((clientX - r.left) / Math.max(1, r.width), 0, 1);
       const raw = min + ratio * span;
-      const snapped = snapValue(raw, snaps, magnetDist);
-      const stepped = Math.round(snapped / step) * step;
-      return clamp(Number(stepped.toFixed(4)), min, max);
+      const stepped = Math.round(raw / step) * step;
+      return clamp(stepped, min, max);
     },
     [magnetDist, max, min, snaps, span, step, value],
   );
@@ -103,20 +104,31 @@ export function GlassSlider({
         aria-disabled={disabled || undefined}
         onKeyDown={onKey}
         onPointerDown={(e) => {
-          if (disabled) return;
+          if (disabled || e.button !== 0) return;
+          e.preventDefault();
           e.currentTarget.setPointerCapture(e.pointerId);
           onDragStart?.();
           setFromPointer(e);
         }}
         onPointerMove={(e) => {
-          if (disabled || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+          if (disabled || (e.buttons & 1) !== 1) return;
+          if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
           setFromPointer(e);
         }}
         onPointerUp={(e) => {
           if (disabled) return;
           const v = valueFromClientX(e.clientX);
           onChange(v);
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
           onDragEnd?.(v);
+        }}
+        onPointerCancel={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+          onDragEnd?.(value);
         }}
       >
         <div className="glass-slider-fill" />

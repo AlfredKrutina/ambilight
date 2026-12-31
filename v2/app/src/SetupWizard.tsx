@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, deviceId, lampTitle, ledCountOrUnset, type Device, type ScanLamp } from "./api";
+import { api, deviceId, lampTitle, type Device, type ScanLamp } from "./api";
 import { CanvasWizard } from "./Canvas";
 import type { StripLayout } from "./canvasGeom";
 import { StepDialScrubber } from "./controls/StepDialScrubber";
@@ -57,7 +57,6 @@ export function SetupWizard({
     for (const d of scanLamps) map.set(deviceId(d), d);
     return [...map.values()];
   }, [lamps, scanLamps]);
-  const current = found.find((d) => deviceId(d) === picked) || lamps.find((d) => deviceId(d) === picked);
   const sliderMax = extended ? COUNT_MAX : SLIDER_MAX;
 
   const runScan = (ip?: string) => {
@@ -91,16 +90,6 @@ export function SetupWizard({
     if (!picked && found[0]) setPicked(deviceId(found[0]));
   }, [found, picked]);
 
-  useEffect(() => {
-    if (current) {
-      setName(current.display_name || "");
-      const n = ledCountOrUnset(current.led_count);
-      if (n) {
-        setCount(n);
-        if (n > SLIDER_MAX) setExtended(true);
-      }
-    }
-  }, [current?.id]);
 
   useEffect(() => {
     if (step === 2 && picked) sendPreview(count);
@@ -142,17 +131,8 @@ export function SetupWizard({
     return !!saved.ok;
   };
 
-  const goNextFromCount = async () => {
-    try {
-      const ok = await persistCount();
-      if (!ok) {
-        onFail();
-        return;
-      }
-      setStep(3);
-    } catch {
-      onFail();
-    }
+  const goNextFromCount = () => {
+    setStep(3);
   };
 
   const saveAndFinish = async () => {
@@ -274,7 +254,7 @@ export function SetupWizard({
             </div>
             <div className="add-lamp-actions">
               <button className="icon-btn" aria-label={t.back} onClick={() => setStep(1)}><ChevronLeft size={18} /></button>
-              <button className="icon-btn" aria-label={t.next} onClick={() => void goNextFromCount()}><Check size={18} /></button>
+              <button className="icon-btn" aria-label={t.next} onClick={() => goNextFromCount()}><Check size={18} /></button>
             </div>
           </div>
         )}
@@ -285,10 +265,12 @@ export function SetupWizard({
             <CanvasWizard
               monitors={monitors}
               lang={lang}
-              lampName={name || (current ? lampTitle(current) : "")}
+              lampName={name}
               lampId={picked}
               ledCount={count}
               preview
+              freshLayout
+              seedLayout={layout}
               variant="shape"
               onLayout={setLayout}
             />
@@ -305,10 +287,12 @@ export function SetupWizard({
             <CanvasWizard
               monitors={monitors}
               lang={lang}
-              lampName={name || (current ? lampTitle(current) : "")}
+              lampName={name}
               lampId={picked}
               ledCount={count}
               preview
+              freshLayout
+              seedLayout={layout}
               variant="corners"
               onLayout={setLayout}
             />

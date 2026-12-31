@@ -9,6 +9,8 @@ export type Status = {
   ema_ms?: number;
   governor: string;
   hz?: number;
+  performance?: string;
+  auto_switch?: boolean;
   engine_ram_mb: number;
   engine_cpu_pct: number;
   sim: boolean;

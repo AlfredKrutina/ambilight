@@ -17,7 +17,6 @@ export function ColorWarmthPad({
   kelvinLabel,
   onHsv,
   onKelvin,
-  onPreview,
   onCommitPalette,
 }: {
   hue: number;
@@ -32,7 +31,7 @@ export function ColorWarmthPad({
   onCommitPalette: (rgb: [number, number, number]) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
-  const fromPad = (e: PointerEvent<HTMLDivElement>, commit: boolean) => {
+  const fromPad = (e: PointerEvent<HTMLDivElement>) => {
     const el = box.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
@@ -40,9 +39,12 @@ export function ColorWarmthPad({
     const ny = clamp(1 - (e.clientY - r.top) / Math.max(1, r.height), 0, 1);
     const nextHue = nx * 360;
     const nextSat = ny;
-    const rgb = hsvToRgb(nextHue, nextSat, 1);
-    if (commit) onHsv(nextHue, nextSat, rgb);
-    else onPreview(rgb);
+    onHsv(nextHue, nextSat, hsvToRgb(nextHue, nextSat, 1));
+  };
+  const endDrag = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
   };
   const k = clamp(kelvin, 2700, 6500);
   return (
@@ -55,14 +57,19 @@ export function ColorWarmthPad({
         aria-label={`${hueLabel} ${satLabel}`}
         aria-valuetext={`${Math.round(hue)}° ${Math.round(sat * 100)}%`}
         onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
           e.currentTarget.setPointerCapture(e.pointerId);
-          fromPad(e, true);
+          fromPad(e);
         }}
         onPointerMove={(e) => {
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) fromPad(e, true);
-          else fromPad(e, false);
+          if ((e.buttons & 1) !== 1) return;
+          if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+          fromPad(e);
         }}
-        onPointerLeave={() => undefined}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onLostPointerCapture={() => undefined}
       >
         <i style={{ left: `${(hue / 360) * 100}%`, top: `${(1 - sat) * 100}%` }} />
       </div>
@@ -87,7 +94,6 @@ export function ColorWarmthPad({
             className="swatch"
             aria-label={p.name}
             style={{ background: `rgb(${p.rgb.join(" ")})` }}
-            onMouseEnter={() => onPreview(p.rgb)}
             onClick={() => onCommitPalette(p.rgb)}
           />
         ))}

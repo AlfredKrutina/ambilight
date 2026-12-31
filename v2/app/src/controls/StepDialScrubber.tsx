@@ -1,5 +1,5 @@
-import { useState, type KeyboardEvent, type PointerEvent, type WheelEvent } from "react";
-import { clamp, stepDial } from "./headless";
+import { useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { clamp } from "./headless";
 
 export function StepDialScrubber({
   value,
@@ -14,13 +14,31 @@ export function StepDialScrubber({
   onChange: (v: number) => void;
   ariaLabel: string;
 }) {
+  const track = useRef<HTMLDivElement>(null);
   const [edit, setEdit] = useState(false);
   const [draft, setDraft] = useState(String(value));
-  const lastX = useState({ x: 0 })[0];
+  const fill = ((clamp(value, min, max) - min) / Math.max(1, max - min)) * 100;
+
+  const valueFromClientX = (clientX: number) => {
+    const el = track.current;
+    if (!el) return value;
+    const r = el.getBoundingClientRect();
+    if (clientX <= r.left) return min;
+    if (clientX >= r.right) return max;
+    const ratio = Math.min(1, Math.max(0, (clientX - r.left) / Math.max(1, r.width)));
+    return Math.round(min + ratio * (max - min));
+  };
+
+  const endDrag = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  };
 
   return (
     <div
-      className="step-dial"
+      ref={track}
+      className="step-dial led-slider"
       role="slider"
       tabIndex={0}
       aria-label={ariaLabel}
@@ -28,27 +46,24 @@ export function StepDialScrubber({
       aria-valuemax={max}
       aria-valuenow={value}
       onPointerDown={(e: PointerEvent<HTMLDivElement>) => {
+        if (e.button !== 0 || edit) return;
+        e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
-        lastX.x = e.clientX;
+        onChange(valueFromClientX(e.clientX));
       }}
       onPointerMove={(e: PointerEvent<HTMLDivElement>) => {
-        if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-        const dx = e.clientX - lastX.x;
-        if (Math.abs(dx) < 8) return;
-        lastX.x = e.clientX;
-        onChange(stepDial(value, dx > 0 ? 1 : -1, e.shiftKey, min, max));
+        if ((e.buttons & 1) !== 1 || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+        onChange(valueFromClientX(e.clientX));
       }}
-      onWheel={(e: WheelEvent<HTMLDivElement>) => {
-        e.preventDefault();
-        onChange(stepDial(value, e.deltaY < 0 ? 1 : -1, e.shiftKey, min, max));
-      }}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
       onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
         if (e.key === "ArrowRight" || e.key === "ArrowUp") {
           e.preventDefault();
-          onChange(stepDial(value, 1, e.shiftKey, min, max));
+          onChange(clamp(value + 1, min, max));
         } else if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
           e.preventDefault();
-          onChange(stepDial(value, -1, e.shiftKey, min, max));
+          onChange(clamp(value - 1, min, max));
         }
       }}
       onDoubleClick={() => {
@@ -56,6 +71,7 @@ export function StepDialScrubber({
         setEdit(true);
       }}
     >
+      <div className="light-scrubber-fill" style={{ width: `${fill}%` }} />
       {edit ? (
         <input
           autoFocus

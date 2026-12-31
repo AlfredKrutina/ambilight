@@ -109,6 +109,8 @@ export function CanvasWizard({
   preview = false,
   wizardHold = false,
   variant = "strips",
+  freshLayout = false,
+  seedLayout = null,
   canUpgrade,
   powerOn = true,
   live = true,
@@ -129,6 +131,8 @@ export function CanvasWizard({
   preview?: boolean;
   wizardHold?: boolean;
   variant?: "shape" | "corners" | "strips";
+  freshLayout?: boolean;
+  seedLayout?: StripLayout | null;
   canUpgrade?: boolean;
   powerOn?: boolean;
   live?: boolean;
@@ -181,12 +185,38 @@ export function CanvasWizard({
     return () => ro.disconnect();
   }, []);
 
-  const laid = useMemo(() => layoutMonitorsReal(monitors, size.w, size.h), [monitors, size]);
+  const visibleMonitors = useMemo(() => {
+    const real = monitors.filter((m) => (m.logicalW || m.w) >= 1280 || (m.logicalH || m.h) >= 720);
+    return real.length ? real : monitors;
+  }, [monitors]);
+  const laid = useMemo(() => layoutMonitorsReal(visibleMonitors, size.w, size.h), [visibleMonitors, size]);
   const names = orderedCorners(start, clockwise, shape);
   const closed = isClosedShape(shape);
 
   useEffect(() => {
-    if (!lampId) {
+    if (!lampId || freshLayout) {
+      if (primed.current) {
+        setLoaded(true);
+        return;
+      }
+      primed.current = true;
+      if (seedLayout?.corners?.length) {
+        skipDefault.current = true;
+        const nextShape = asShape(seedLayout.shape, "ring");
+        const nextStart = asCorner(seedLayout.start_corner, "bl");
+        const nextCw = seedLayout.clockwise !== false;
+        setShape(nextShape);
+        setStart(nextStart);
+        setClockwise(nextCw);
+        setGapLeds(seedLayout.gap_leds || 0);
+        const nextNames = orderedCorners(nextStart, nextCw, nextShape);
+        setCornerLeds(nextNames.map((name, i) => seedLayout.corners.find((c) => c.corner === name)?.led_index ?? seedLayout.corners[i]?.led_index ?? 0));
+      } else {
+        skipDefault.current = false;
+        setShape("ring");
+        setStart("bl");
+        setClockwise(true);
+      }
       setLoaded(true);
       return;
     }
@@ -225,7 +255,7 @@ export function CanvasWizard({
     return () => {
       alive = false;
     };
-  }, [lampId]);
+  }, [lampId, freshLayout]);
 
   const resetCorners = (nextShape: Shape, nextStart: Corner, nextCw: boolean) => {
     if (!leds || !laid[0]) return;
@@ -242,6 +272,11 @@ export function CanvasWizard({
     }
     resetCorners(shape, start, clockwise);
   }, [loaded, leds]);
+
+  useEffect(() => {
+    if (!freshLayout || !leds || !laid[0]) return;
+    resetCorners(shape, start, clockwise);
+  }, [freshLayout, leds, shape, start, clockwise, laid]);
 
   useEffect(() => {
     if (!leds) return;
@@ -397,6 +432,7 @@ export function CanvasWizard({
         )}
       </div>
       {(variant === "shape" || variant === "strips") && (
+        <>
         <div className="wizard-bar">
           {shapes.map((item) => (
             <button
@@ -410,6 +446,8 @@ export function CanvasWizard({
               {item.label}
             </button>
           ))}
+        </div>
+        <div className="wizard-bar">
           <button className={`tiny${clockwise ? " active" : ""}`} onClick={() => { setClockwise(true); resetCorners(shape, start, true); }}>
             {t.clockwise}
           </button>
@@ -417,6 +455,24 @@ export function CanvasWizard({
             {t.counterclockwise}
           </button>
         </div>
+        {variant === "shape" && (
+          <div className="corner-pick">
+            {(["tl", "tr", "bl", "br"] as Corner[]).map((corner) => (
+              <button
+                key={corner}
+                type="button"
+                className={`tiny${start === corner ? " active" : ""}`}
+                onClick={() => {
+                  setStart(corner);
+                  resetCorners(shape, corner, clockwise);
+                }}
+              >
+                {t[`corner_${corner}` as keyof typeof t] || corner}
+              </button>
+            ))}
+          </div>
+        )}
+        </>
       )}
       <div
         className="canvas"
@@ -472,9 +528,11 @@ export function CanvasWizard({
               return (
                 <span
                   key={c}
-                  className={`corner-dot${start === c || idx === activeCorner ? " on" : ""}`}
+                  className={`corner-dot${start === c || idx === activeCorner ? " on" : ""}${start === c ? " start" : ""}`}
                   style={{ left: x, top: y }}
-                />
+                >
+                  {start === c ? t.startLed : ""}
+                </span>
               );
             })}
           </article>
