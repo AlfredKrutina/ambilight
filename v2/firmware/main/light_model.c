@@ -88,6 +88,16 @@ static void fill_solid(uint8_t *dst, uint16_t n, uint8_t r, uint8_t g, uint8_t b
 }
 
 /* The only runtime path that may call led_strip_refresh(). */
+static void snap_off_unlocked(void) {
+  s_streaming = false;
+  s_static_hold = false;
+  s_have_seq = false;
+  s_power = false;
+  s_mode = AL_MODE_OFF;
+  memset(s_target, 0, sizeof(s_target));
+  memset(s_display, 0, sizeof(s_display));
+}
+
 static void push_display_unlocked(void) {
   if (!s_strip) {
     return;
@@ -99,9 +109,15 @@ static void push_display_unlocked(void) {
   if (n > AL_LED_MAX) {
     n = AL_LED_MAX;
   }
+  const int force_dark =
+      (!s_power || s_mode == AL_MODE_OFF) && !s_identify_until && !s_calib && !s_cal_n;
   for (uint16_t i = 0; i < n; i++) {
-    led_strip_set_pixel(s_strip, i, s_display[i * 3 + 0], s_display[i * 3 + 1],
-                        s_display[i * 3 + 2]);
+    if (force_dark) {
+      led_strip_set_pixel(s_strip, i, 0, 0, 0);
+    } else {
+      led_strip_set_pixel(s_strip, i, s_display[i * 3 + 0], s_display[i * 3 + 1],
+                          s_display[i * 3 + 2]);
+    }
   }
   for (uint16_t i = n; i < AL_LED_MAX; i++) {
     led_strip_set_pixel(s_strip, i, 0, 0, 0);
@@ -145,7 +161,20 @@ static void ema_toward(uint8_t *dst, const uint8_t *src, uint16_t n, float alpha
     if (v > 255.f) {
       v = 255.f;
     }
-    dst[i] = (uint8_t)(v + 0.5f);
+    int iv = (int)(v + 0.5f);
+    if (src[i] == 0 && dst[i] > 0) {
+      /* uint8 rounding otherwise stalls at 1..3 and leaves a dim leftover. */
+      if (iv >= (int)dst[i]) {
+        iv = (int)dst[i] - 1;
+      }
+      if (v < 1.f) {
+        iv = 0;
+      }
+    }
+    if (iv < 0) {
+      iv = 0;
+    }
+    dst[i] = (uint8_t)iv;
   }
 }
 
@@ -212,18 +241,17 @@ static void render_once(void) {
     }
   }
 
-  if (s_streaming && age_ms > AL_STREAM_TIMEOUT_MS) {
-    s_streaming = false;
-    s_static_hold = false;
-    s_have_seq = false;
-    s_mode = AL_MODE_OFF;
-    s_power = false;
-    memset(s_target, 0, (size_t)s_count * 3);
-    ema_toward(s_display, s_target, s_count, 1.f - expf(-dt / 0.45f));
-  } else if (s_streaming && (s_static_hold || (s_flags & AL_FLAG_RAW_LOW_LATENCY)) &&
+  if (!s_streaming && s_power && s_mode == AL_MODE_HOME) {
+    home_target_unlocked();
+    memcpy(s_display, s_target, (size_t)s_count * 3);
+  } else if (!s_streaming) {
+    snap_off_unlocked();
+  } else if (age_ms > AL_STREAM_TIMEOUT_MS) {
+    snap_off_unlocked();
+  } else if ((s_static_hold || (s_flags & AL_FLAG_RAW_LOW_LATENCY)) &&
              age_ms <= AL_STREAM_HOLD_MS) {
     memcpy(s_display, s_target, (size_t)s_count * 3);
-  } else if (s_streaming && age_ms <= 150) {
+  } else if (age_ms <= 150) {
     float alpha = 1.f - expf(-dt / tau_s());
     if (s_returning) {
       alpha *= 0.55f;
@@ -232,20 +260,12 @@ static void render_once(void) {
       }
     }
     ema_toward(s_display, s_target, s_count, alpha);
-  } else if (s_streaming && age_ms <= AL_STREAM_HOLD_MS) {
+  } else if (age_ms <= AL_STREAM_HOLD_MS) {
     s_returning = true;
     s_stats.late_frames++;
-  } else if (s_streaming && age_ms <= AL_STREAM_TIMEOUT_MS) {
-    memset(s_target, 0, (size_t)s_count * 3);
-    ema_toward(s_display, s_target, s_count, 1.f - expf(-dt / 0.45f));
   } else {
-    if (s_streaming) {
-      s_streaming = false;
-      s_have_seq = false;
-      s_mode = AL_MODE_OFF;
-      s_power = false;
-    }
-    memset(s_target, 0, (size_t)s_count * 3);
+    /* Hold expired: fade toward dark. EMA snap-to-zero avoids a leftover 1..3 glow. */
+    memset(s_target, 0, sizeof(s_target));
     ema_toward(s_display, s_target, s_count, 1.f - expf(-dt / 0.45f));
   }
 
@@ -373,7 +393,11 @@ void al_light_set_power(bool on, uint32_t seq) {
   s_home.r = s_cr;
   s_home.g = s_cg;
   s_home.b = s_cb;
-  home_target_unlocked();
+  if (!on) {
+    snap_off_unlocked();
+  } else {
+    home_target_unlocked();
+  }
   xSemaphoreGive(s_mu);
   al_nvs_mark_home_dirty(&s_home);
 }
@@ -424,9 +448,7 @@ void al_light_set_mode(al_mode_t mode, uint32_t seq) {
   xSemaphoreTake(s_mu, portMAX_DELAY);
   s_mode = mode;
   if (mode == AL_MODE_OFF) {
-    s_power = false;
-    s_streaming = false;
-    home_target_unlocked();
+    snap_off_unlocked();
   } else if (mode == AL_MODE_HOME) {
     s_streaming = false;
     home_target_unlocked();
@@ -650,7 +672,11 @@ void al_light_apply_home(const al_home_state_t *st, bool persist) {
   s_streaming = false;
   s_cal_n = 0;
   s_mode = st->power ? AL_MODE_HOME : AL_MODE_OFF;
-  home_target_unlocked();
+  if (!st->power) {
+    snap_off_unlocked();
+  } else {
+    home_target_unlocked();
+  }
   xSemaphoreGive(s_mu);
   if (persist) {
     al_nvs_mark_home_dirty(&s_home);

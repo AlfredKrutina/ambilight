@@ -289,7 +289,54 @@ fn monitor_margins<'a>(
     margins.get(id).copied().unwrap_or_default()
 }
 
+fn closed_shape(shape: &str) -> bool {
+    shape == "ring" || shape == "bridge"
+}
+
+/// LEDs that belong to the edge from corner `a` toward corner `b`.
+/// The destination corner LED belongs to the next edge, except the last LED of an open strip.
+fn segment_leds(
+    a: u16,
+    b: u16,
+    led_count: u16,
+    wrap: bool,
+    include_b: bool,
+) -> Vec<(u16, u32, u32)> {
+    let mut leds = Vec::new();
+    if wrap && b <= a {
+        let count = (led_count.saturating_sub(a) as u32).saturating_add(b as u32);
+        if count == 0 {
+            return leds;
+        }
+        let mut idx = 0u32;
+        for led in a..led_count {
+            leds.push((led, idx, count));
+            idx += 1;
+        }
+        for led in 0..b {
+            leds.push((led, idx, count));
+            idx += 1;
+        }
+        return leds;
+    }
+    let end = if include_b {
+        b.saturating_add(1).min(led_count)
+    } else {
+        b.min(led_count)
+    };
+    if end <= a {
+        return leds;
+    }
+    let count = (end - a) as u32;
+    for (idx, led) in (a..end).enumerate() {
+        leds.push((led, idx as u32, count.max(1)));
+    }
+    leds
+}
+
 /// Fill `out[led]` with a rect. `gap_leds` stay None.
+/// Corners stay in strip-path order so start LED offset, CW/CCW and corner indices
+/// pick the same screen segment the old edge ranges did.
 pub fn fill_layout_rects(
     monitors: &[MonitorInfo],
     layout: &StripLayout,
@@ -303,39 +350,26 @@ pub fn fill_layout_rects(
         return;
     }
     let gap = layout.gap_leds;
-    let mut corners = layout.corners.clone();
-    corners.sort_by_key(|c| c.led_index);
-    if layout.shape == "ring" || layout.shape == "bridge" {
-        if corners.first().map(|c| c.led_index) != corners.last().map(|c| c.led_index) {
-            if let Some(first) = corners.first().cloned() {
-                corners.push(CornerAnchor {
-                    led_index: led_count,
-                    ..first
-                });
-            }
-        }
-    }
-    let last_i = corners.len().saturating_sub(1);
-    for (wi, w) in corners.windows(2).enumerate() {
-        let a = &w[0];
-        let b = &w[1];
+    let closed = closed_shape(&layout.shape);
+    let n = layout.corners.len();
+    let edge_n = if closed { n } else { n.saturating_sub(1) };
+    for i in 0..edge_n {
+        let a = &layout.corners[i];
+        let b = &layout.corners[(i + 1) % n];
         let Some((edge, forward_uv)) = edge_from_corners(a, b) else {
             continue;
         };
-        let start = a.led_index;
-        let end = b.led_index;
-        if end < start {
+        let wrap = closed && i + 1 == edge_n;
+        let include_b = !closed && i + 1 == edge_n;
+        let assigned = segment_leds(a.led_index, b.led_index, led_count, wrap, include_b);
+        if assigned.is_empty() {
             continue;
         }
-        let end_ex = if wi + 1 == last_i && layout.shape != "ring" && layout.shape != "bridge" {
-            end.saturating_add(1).min(led_count)
+        let mon_id = if !a.monitor_stable_id.is_empty() {
+            a.monitor_stable_id.clone()
         } else {
-            end
+            b.monitor_stable_id.clone()
         };
-        if end_ex <= start {
-            continue;
-        }
-        let mon_id = a.monitor_stable_id.clone();
         let Some(mon) = monitors.iter().find(|m| m.monitor_stable_id == mon_id) else {
             continue;
         };
@@ -343,8 +377,7 @@ pub fn fill_layout_rects(
         let user = monitor_margins(margins, &mon_id);
         let live = effective_margins(user, cinema, letterbox);
         let band = band_rect(&mon_id, fw, fh, edge, live.side(edge));
-        let span = (end_ex - start) as u32;
-        for led in start..end_ex {
+        for (led, idx, span) in assigned {
             if (led as usize) >= out.len() {
                 break;
             }
@@ -355,7 +388,6 @@ pub fn fill_layout_rects(
                     continue;
                 }
             }
-            let idx = (led - start) as u32;
             let mut rect = split_band(&band, edge, idx, span, forward_uv);
             rect.x = rect.x.min(fw.saturating_sub(1));
             rect.y = rect.y.min(fh.saturating_sub(1));

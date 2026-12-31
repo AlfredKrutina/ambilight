@@ -31,8 +31,8 @@ Existing live pipeline notes remain in `v2/docs/PIPELINE_CONTRACT.md`. Where the
 | Screen Hz Wi-Fi | 30–40 | same |
 | Screen EMA | 50 ms | Neutral 55 / Cinema 130 / Gaming 0 (`detector.rs:43-49`) |
 | Dark-scene deadzone | ±2 RGB | missing |
-| Output keepalive on static scene | **150 ms** | **1000 ms** (`output.rs:388`, `capture.rs:268`) |
-| Firmware hold last color | **150–1500 ms** no HOME fade | hold to 700 ms, then HOME fade (`light_model.c:239-246`) |
+| Output keepalive on static scene | **150 ms** | last TX tracked separately from EMA tick (`output.rs`) |
+| Firmware hold last color | **150–5000 ms** no HOME fade | hold to `AL_STREAM_HOLD_MS` 5000, then fade (`al_config.h`, `light_model.c`) |
 | Firmware stream end | **8000 ms** slow fade to dark | **2500 ms** restore HOME (`al_config.h:15`, `light_model.c:215-226`) |
 | Explicit `off` | immediate black | already (`light_model.c:372-388`) |
 | USB-live UDP drop window | **1000 ms** | `al_usb_recent()` exists, unused; window currently 2500 ms (`usb_link.c:23-25`) |

@@ -350,6 +350,53 @@ fn ha_sleep_does_not_overwrite_last_home() {
 }
 
 #[test]
+fn ha_sleep_restore_uses_ha_or_full_off() {
+    let mut h = HaHandoff::default();
+    assert_eq!(h.sleep_restore_state(), HomeState::off());
+    h.mark_online();
+    assert_eq!(h.sleep_restore_state(), HomeState::off());
+    h.apply_ha_command(HomeState {
+        power: true,
+        bri: 55,
+        r: 10,
+        g: 20,
+        b: 30,
+    });
+    let restored = h.sleep_restore_state();
+    assert!(restored.power);
+    assert_eq!(restored.bri, 55);
+    assert_eq!((restored.r, restored.g, restored.b), (10, 20, 30));
+    h.apply_ha_command(HomeState {
+        power: false,
+        bri: 55,
+        r: 10,
+        g: 20,
+        b: 30,
+    });
+    assert_eq!(h.sleep_restore_state(), HomeState::off());
+    h.mark_offline();
+    h.apply_ha_command(HomeState {
+        power: true,
+        bri: 80,
+        r: 1,
+        g: 2,
+        b: 3,
+    });
+    assert_eq!(h.sleep_restore_state(), HomeState::off());
+}
+
+#[test]
+fn ha_sleep_saves_engine_power_for_wake() {
+    let mut h = HaHandoff::default();
+    h.begin_sleep(true, 70);
+    assert!(h.sleeping());
+    h.begin_sleep(false, 10);
+    assert_eq!(h.saved_engine_power(), (true, 70));
+    let _ = h.on_pc_wake();
+    assert!(!h.sleeping());
+}
+
+#[test]
 fn ha_off_and_manual_override() {
     let mut h = HaHandoff::default();
     h.apply_ha_command(HomeState {
@@ -441,7 +488,8 @@ fn conceal_age_transitions_and_static_hold() {
     assert_eq!(conceal_phase(150, false), ConcealPhase::Track);
     assert_eq!(conceal_phase(151, false), ConcealPhase::Hold);
     assert_eq!(conceal_phase(1500, false), ConcealPhase::Hold);
-    assert_eq!(conceal_phase(1501, false), ConcealPhase::Fade);
+    assert_eq!(conceal_phase(5000, false), ConcealPhase::Hold);
+    assert_eq!(conceal_phase(5001, false), ConcealPhase::Fade);
     assert_eq!(conceal_phase(8000, false), ConcealPhase::Fade);
     assert_eq!(conceal_phase(5000, true), ConcealPhase::Hold);
 }
@@ -1135,4 +1183,228 @@ fn wizard_lease_expires_after_nine_seconds() {
     lease.acquire(LeaseOwner::Wizard, 1_000);
     assert!(!lease.expire_wizard(1_000 + 8_999));
     assert!(lease.expire_wizard(1_000 + 9_000));
+}
+
+fn ring_layout(
+    start: &str,
+    clockwise: bool,
+    corners: &[(&str, u16, f32, f32)],
+) -> StripLayout {
+    StripLayout {
+        shape: "ring".into(),
+        clockwise,
+        start_corner: start.into(),
+        start_led: corners.first().map(|c| c.1).unwrap_or(0),
+        corner_1_led: corners.get(1).map(|c| c.1).unwrap_or(0),
+        corner_2_led: corners.get(2).map(|c| c.1).unwrap_or(0),
+        corner_3_led: corners.get(3).map(|c| c.1).unwrap_or(0),
+        end_led: 107,
+        gap_leds: 0,
+        monitor_ids: vec!["m1".into()],
+        corners: corners
+            .iter()
+            .map(|(name, led, u, v)| CornerAnchor {
+                led_index: *led,
+                monitor_stable_id: "m1".into(),
+                corner: (*name).into(),
+                u: *u,
+                v: *v,
+            })
+            .collect(),
+    }
+}
+
+fn strip_with(layout: StripLayout) -> StripDevice {
+    StripDevice {
+        device_id: "al-map".into(),
+        led_count: 108,
+        layout: Some(layout),
+        segments: vec![],
+    }
+}
+
+fn edge_of(lut: &ambilight_core::mapping::SamplingLut, led: usize) -> &'static str {
+    let r = lut.leds[led].rect.as_ref().expect("mapped LED needs a rect");
+    let cx = r.x + r.w / 2;
+    let cy = r.y + r.h / 2;
+    let dx = 1920 * 12 / 100;
+    let dy = 1080 * 12 / 100;
+    if cy < dy && cx > dx && cx < 1920 - dx {
+        "top"
+    } else if cy > 1080 - dy && cx > dx && cx < 1920 - dx {
+        "bottom"
+    } else if cx < dx {
+        "left"
+    } else if cx > 1920 - dx {
+        "right"
+    } else if cy < dy {
+        "top"
+    } else if cy > 1080 - dy {
+        "bottom"
+    } else {
+        "mid"
+    }
+}
+
+#[test]
+fn corner_indices_move_sampled_rects() {
+    let monitors = vec![mon_wh("m1", 1920, 1080)];
+    let base = build_sampling_lut(
+        &monitors,
+        &[strip_with(ring_layout(
+            "tl",
+            true,
+            &[
+                ("tl", 0, 0.0, 0.0),
+                ("tr", 34, 1.0, 0.0),
+                ("br", 53, 1.0, 1.0),
+                ("bl", 87, 0.0, 1.0),
+            ],
+        ))],
+    );
+    let moved = build_sampling_lut(
+        &monitors,
+        &[strip_with(ring_layout(
+            "tl",
+            true,
+            &[
+                ("tl", 0, 0.0, 0.0),
+                ("tr", 50, 1.0, 0.0),
+                ("br", 69, 1.0, 1.0),
+                ("bl", 87, 0.0, 1.0),
+            ],
+        ))],
+    );
+    assert_eq!(edge_of(&base, 10), "top");
+    assert_eq!(edge_of(&base, 40), "right", "LED 40 sits on the right with TR=34");
+    assert_eq!(edge_of(&moved, 10), "top");
+    assert_eq!(edge_of(&moved, 40), "top", "moving TR to 50 must keep LED 40 on the top");
+    assert_ne!(
+        base.leds[40].rect.as_ref().unwrap().y,
+        moved.leds[40].rect.as_ref().unwrap().y,
+        "corner index change must move the sampled rect"
+    );
+}
+
+#[test]
+fn start_offset_wraps_closed_ring_bands() {
+    let monitors = vec![mon_wh("m1", 1920, 1080)];
+    let lut = build_sampling_lut(
+        &monitors,
+        &[strip_with(ring_layout(
+            "tl",
+            true,
+            &[
+                ("tl", 5, 0.0, 0.0),
+                ("tr", 39, 1.0, 0.0),
+                ("br", 58, 1.0, 1.0),
+                ("bl", 92, 0.0, 1.0),
+            ],
+        ))],
+    );
+    assert_eq!(edge_of(&lut, 10), "top", "start LED 5 puts LED 10 on the top edge");
+    assert_eq!(edge_of(&lut, 100), "left", "LEDs after BL wrap onto the closing left edge");
+    assert_eq!(edge_of(&lut, 0), "left", "LEDs before start wrap onto the closing edge");
+    let wrap = lut.leds[0].rect.as_ref().unwrap();
+    assert!(
+        wrap.w < 200 && wrap.h < 200,
+        "wrap LEDs must use edge-band slices, not a fat point sample, got {}x{}",
+        wrap.w,
+        wrap.h
+    );
+}
+
+#[test]
+fn start_corner_and_direction_change_which_edge_led0_sees() {
+    let monitors = vec![mon_wh("m1", 1920, 1080)];
+    let bl = build_sampling_lut(
+        &monitors,
+        &[strip_with(ring_layout(
+            "bl",
+            true,
+            &[
+                ("bl", 0, 0.0, 1.0),
+                ("br", 34, 1.0, 1.0),
+                ("tr", 55, 1.0, 0.0),
+                ("tl", 74, 0.0, 0.0),
+            ],
+        ))],
+    );
+    let ccw = build_sampling_lut(
+        &monitors,
+        &[strip_with(ring_layout(
+            "tl",
+            false,
+            &[
+                ("tl", 0, 0.0, 0.0),
+                ("bl", 21, 0.0, 1.0),
+                ("br", 55, 1.0, 1.0),
+                ("tr", 74, 1.0, 0.0),
+            ],
+        ))],
+    );
+    assert_eq!(edge_of(&bl, 10), "bottom", "CW from BL starts along the bottom");
+    assert_eq!(edge_of(&ccw, 10), "left", "CCW from TL starts down the left");
+}
+
+#[test]
+fn open_u_corner_indices_move_sampled_rects() {
+    let monitors = vec![mon_wh("m1", 1920, 1080)];
+    let layout = |c1: u16, c2: u16| StripLayout {
+        shape: "u".into(),
+        clockwise: true,
+        start_corner: "bl".into(),
+        start_led: 0,
+        corner_1_led: c1,
+        corner_2_led: c2,
+        corner_3_led: 107,
+        end_led: 107,
+        gap_leds: 0,
+        monitor_ids: vec!["m1".into()],
+        corners: vec![
+            CornerAnchor { led_index: 0, monitor_stable_id: "m1".into(), corner: "bl".into(), u: 0.0, v: 1.0 },
+            CornerAnchor { led_index: c1, monitor_stable_id: "m1".into(), corner: "tl".into(), u: 0.0, v: 0.0 },
+            CornerAnchor { led_index: c2, monitor_stable_id: "m1".into(), corner: "tr".into(), u: 1.0, v: 0.0 },
+            CornerAnchor { led_index: 107, monitor_stable_id: "m1".into(), corner: "br".into(), u: 1.0, v: 1.0 },
+        ],
+    };
+    let base = build_sampling_lut(&monitors, &[strip_with(layout(30, 70))]);
+    let moved = build_sampling_lut(&monitors, &[strip_with(layout(50, 80))]);
+    assert_eq!(edge_of(&base, 15), "left");
+    assert_eq!(edge_of(&base, 40), "top");
+    assert_eq!(edge_of(&moved, 15), "left");
+    assert_eq!(edge_of(&moved, 40), "left", "moving TL from 30 to 50 must keep LED 40 on the left");
+}
+
+#[test]
+fn rescale_108_to_106_preserves_corner_proportions() {
+    use ambilight_core::mapping::{align_strip_to_led_count, rescale_layout_count};
+    let mut layout = ring_layout(
+        "tl",
+        true,
+        &[
+            ("tl", 0, 0.0, 0.0),
+            ("tr", 34, 1.0, 0.0),
+            ("br", 53, 1.0, 1.0),
+            ("bl", 87, 0.0, 1.0),
+        ],
+    );
+    rescale_layout_count(&mut layout, 108, 106);
+    let idx: Vec<u16> = layout.corners.iter().map(|c| c.led_index).collect();
+    assert_eq!(idx, vec![0, 33, 52, 85]);
+    let mut strip = strip_with(ring_layout(
+        "tl",
+        true,
+        &[
+            ("tl", 0, 0.0, 0.0),
+            ("tr", 34, 1.0, 0.0),
+            ("br", 53, 1.0, 1.0),
+            ("bl", 87, 0.0, 1.0),
+        ],
+    ));
+    strip.led_count = 108;
+    align_strip_to_led_count(&mut strip, 106);
+    assert_eq!(strip.led_count, 106);
+    let idx: Vec<u16> = strip.layout.unwrap().corners.iter().map(|c| c.led_index).collect();
+    assert_eq!(idx, vec![0, 33, 52, 85]);
 }

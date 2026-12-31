@@ -26,7 +26,8 @@ pub use legacy::{legacy_ota_fits, LegacyOtaPlan, LEGACY_OTA_SLOT_BYTES};
 pub use mapping::{
     aspect_label, default_corner_leds, monitor_aspect, AnchorPoint, CanvasPos, CornerAnchor,
     MonitorInfo, Rotation, SamplingLut, StripDevice, StripLayout, StripSegment,
-    build_sampling_lut_ex, default_strip_for_monitor, ensure_default_layouts, strip_geometry_empty,
+    align_strip_to_led_count, build_sampling_lut_ex, default_strip_for_monitor, ensure_default_layouts,
+    rescale_layout_count, strip_geometry_empty,
 };
 pub use music::{map_music_leds, MusicFeatures, MusicProfile};
 pub use overlay_geom::{

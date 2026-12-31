@@ -6,7 +6,7 @@ use ambilight_core::detector::{ActivityDetector, ActivityMode, ScreenProfile};
 use ambilight_core::device::{DeviceRegistry, TransportKind};
 use ambilight_core::governor::Governor;
 use ambilight_core::mapping::{
-    build_sampling_lut_ex, ensure_default_layouts, SamplingLut, StripDevice,
+    align_strip_to_led_count, build_sampling_lut_ex, ensure_default_layouts, SamplingLut, StripDevice,
 };
 use ambilight_core::scan::LetterboxPct;
 use ambilight_core::owner::{LeaseOwner, OwnerLease};
@@ -49,6 +49,9 @@ pub struct Engine {
     pub letterbox: Mutex<LetterboxState>,
     pub last_rgb: Mutex<Vec<[u8; 3]>>,
     pub last_send_rgb_ms: Mutex<u64>,
+    pub last_tx_ms: Mutex<u64>,
+    pub hw_static_until_ms: Mutex<u64>,
+    pub color_watch: Mutex<ColorWatch>,
     pub pending_led: Mutex<std::collections::HashMap<String, u16>>,
     pub capture_backend: Mutex<&'static str>,
     pub luts: Mutex<std::collections::HashMap<String, SamplingLut>>,
@@ -71,6 +74,9 @@ pub struct PipeDiag {
     pub accepted_frames: u32,
     pub capture_window_ms: u64,
     pub capture_window_n: u32,
+    pub capture_ms: f32,
+    pub map_ms: f32,
+    pub send_ms: f32,
 }
 
 impl Default for PipeDiag {
@@ -86,6 +92,9 @@ impl Default for PipeDiag {
             accepted_frames: 0,
             capture_window_ms: 0,
             capture_window_n: 0,
+            capture_ms: 0.0,
+            map_ms: 0.0,
+            send_ms: 0.0,
         }
     }
 }
@@ -100,6 +109,16 @@ pub struct PreviewState {
     pub chase: f32,
     pub chase_on: bool,
     pub wrap: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ColorWatch {
+    pub frame_hash: u64,
+    pub scene: String,
+    pub letterbox: (u32, u32, u32, u32),
+    pub backend: String,
+    pub transport: String,
+    pub sample: [u8; 3],
 }
 
 impl Default for PreviewState {
@@ -155,6 +174,9 @@ impl Engine {
             letterbox: Mutex::new(LetterboxState::new()),
             last_rgb: Mutex::new(Vec::new()),
             last_send_rgb_ms: Mutex::new(0),
+            last_tx_ms: Mutex::new(0),
+            hw_static_until_ms: Mutex::new(0),
+            color_watch: Mutex::new(ColorWatch::default()),
             pending_led: Mutex::new(std::collections::HashMap::new()),
             capture_backend: Mutex::new(""),
             luts: Mutex::new(std::collections::HashMap::new()),
@@ -210,6 +232,7 @@ impl Engine {
         if !layout.is_empty() {
             *self.strips.lock().await = layout;
         }
+        self.align_strips_to_devices().await;
         self.rebuild_lut().await;
         *self.power.lock().await = cfg.saved_power;
         if !cfg.saved_power {
@@ -399,6 +422,33 @@ impl Engine {
         self.bump_epoch();
     }
 
+    pub async fn align_strips_to_devices(&self) -> bool {
+        let devices = self.registry.lock().await.list();
+        let mut strips = self.strips.lock().await;
+        let mut changed = false;
+        for strip in strips.iter_mut() {
+            let Some(rec) = devices.iter().find(|d| {
+                d.id.0 == strip.device_id || d.legacy_id.as_deref() == Some(strip.device_id.as_str())
+            }) else {
+                continue;
+            };
+            let count = rec.led_count.max(1);
+            if strip.led_count != count || strip.device_id != rec.id.0 {
+                align_strip_to_led_count(strip, count);
+                strip.device_id = rec.id.0.clone();
+                changed = true;
+            } else if let Some(layout) = strip.layout.as_mut() {
+                let before = layout.corners.iter().map(|c| c.led_index).collect::<Vec<_>>();
+                ambilight_core::mapping::normalize_layout(layout, count);
+                let after = layout.corners.iter().map(|c| c.led_index).collect::<Vec<_>>();
+                if before != after {
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     pub async fn rebuild_lut(&self) {
         let monitors = list_monitors();
         let devices: Vec<(String, u16)> = self
@@ -409,6 +459,11 @@ impl Engine {
             .into_iter()
             .map(|d| (d.id.0, d.led_count.max(1)))
             .collect();
+        if self.align_strips_to_devices().await {
+            let mut cfg = crate::config::load();
+            cfg.saved_layout = self.strips.lock().await.clone();
+            let _ = crate::config::save(&cfg);
+        }
         {
             let mut strips = self.strips.lock().await;
             ensure_default_layouts(&monitors, &mut strips, &devices);
@@ -470,7 +525,9 @@ impl Engine {
             input.source_screen = ui_mode == "screen";
             input.allow_auto_music = cfg.allow_auto_music && cfg.auto_switch;
             // Alt-Tab must not look like lock. Require a stable lock/sleep/display-off.
-            let raw_blackout = input.locked_or_sleep || input.display_off;
+            // Real suspend skips the debounce so the HA/OFF handoff can finish before freeze.
+            let pc_sleeping = ambilight_desktop::power::sleeping();
+            let raw_blackout = input.locked_or_sleep || input.display_off || pc_sleeping;
             if raw_blackout {
                 if blackout_since_ms == 0 {
                     blackout_since_ms = now;
@@ -478,17 +535,35 @@ impl Engine {
             } else {
                 blackout_since_ms = 0;
             }
-            let blackout = raw_blackout && now.saturating_sub(blackout_since_ms) >= 400;
+            let blackout =
+                pc_sleeping || (raw_blackout && now.saturating_sub(blackout_since_ms) >= 400);
             if blackout {
-                self.ha.handoff.lock().await.on_pc_sleep();
-            } else if self.ha.handoff.lock().await.sleeping() {
-                let restored = self.ha.handoff.lock().await.on_pc_wake();
-                let owner = self.active_owner().await;
-                if owner.allows(LeaseOwner::Ha) {
-                    *self.power.lock().await = restored.power;
-                    *self.brightness.lock().await = restored.bri;
-                    self.bump_epoch();
+                let start_handoff = {
+                    let mut h = self.ha.handoff.lock().await;
+                    if h.sleeping() {
+                        false
+                    } else {
+                        let pwr = *self.power.lock().await;
+                        let bri = *self.brightness.lock().await;
+                        h.begin_sleep(pwr, bri);
+                        true
+                    }
+                };
+                if start_handoff {
+                    crate::output::push_sleep_handoff(self).await;
                 }
+            } else if self.ha.handoff.lock().await.sleeping() {
+                let (saved_power, saved_bri) = {
+                    let mut h = self.ha.handoff.lock().await;
+                    let _ = h.on_pc_wake();
+                    h.saved_engine_power()
+                };
+                *self.power.lock().await = saved_power;
+                *self.brightness.lock().await = saved_bri;
+                if saved_power {
+                    crate::output::apply_power(self, true).await;
+                }
+                self.bump_epoch();
             }
             {
                 let mut lease = self.lease.lock().await;
@@ -587,14 +662,18 @@ impl Engine {
             }
             if now.saturating_sub(last_send_ms) >= 1000 / hz.max(1) {
                 last_send_ms = now;
-                if self.preview.lock().await.active {
+                let hw_until = *self.hw_static_until_ms.lock().await;
+                if hw_until > 0 && now >= hw_until {
+                    *self.hw_static_until_ms.lock().await = 0;
+                }
+                if blackout {
+                    // Handoff already ran once. Preview, HW test, and keepalive stay quiet.
+                } else if self.preview.lock().await.active {
                     crate::output::push_preview(self).await;
+                } else if *self.hw_static_until_ms.lock().await > now {
+                    crate::output::push_hw_static_test(self).await;
                 } else if self.stream_allowed().await {
-                    if blackout {
-                        crate::output::push_blackout(self).await;
-                    } else {
-                        crate::output::push_lights(self).await;
-                    }
+                    crate::output::push_lights(self).await;
                 }
             }
             if now.saturating_sub(last_stats_ms) >= 1000 {
@@ -638,6 +717,7 @@ impl Engine {
                 monitors = list_monitors();
             }
             if ui_mode == "screen" || ui_mode == "pc" {
+                let capture_started = std::time::Instant::now();
                 let ids: Vec<String> = monitors.iter().map(|m| m.monitor_stable_id.clone()).collect();
                 let mut frames = self.last_frames.lock().await.clone();
                 let mut letterbox_dirty = false;
@@ -700,6 +780,7 @@ impl Engine {
                 if letterbox_dirty || self.lut.lock().await.leds.iter().all(|l| l.rect.is_none()) {
                     self.rebuild_lut().await;
                 }
+                self.pipe.lock().await.capture_ms = capture_started.elapsed().as_secs_f32() * 1000.0;
                 if got_new {
                     let mut pipe = self.pipe.lock().await;
                     if pipe.capture_window_ms == 0 {
@@ -866,7 +947,7 @@ impl Engine {
                 if strip.device_id == rec.id.0
                     || rec.legacy_id.as_deref() == Some(strip.device_id.as_str())
                 {
-                    strip.led_count = count;
+                    align_strip_to_led_count(strip, count);
                     strip.device_id = rec.id.0.clone();
                 }
             }
@@ -889,6 +970,7 @@ impl Engine {
                 display_name: String::new(),
             });
         }
+        cfg.saved_layout = self.strips.lock().await.clone();
         let _ = crate::config::save(&cfg);
         self.pending_led
             .lock()
@@ -930,7 +1012,7 @@ impl Engine {
                         .as_deref()
                         == Some(strip.device_id.as_str())
                 {
-                    strip.led_count = count;
+                    align_strip_to_led_count(strip, count);
                     strip.device_id = device_id.to_string();
                 }
             }

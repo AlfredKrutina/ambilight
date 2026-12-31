@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#define AL_FW_VERSION "2.2.0"
+#define AL_FW_VERSION "2.3.0"
 #define AL_LED_GPIO 8
 #define AL_LED_MAX 1000
 #define AL_LED_DEFAULT 60
@@ -13,7 +13,7 @@
 #define AL_WS_PATH "/ws"
 
 #define AL_USB_GATE_MS 1000
-#define AL_STREAM_HOLD_MS 1500
+#define AL_STREAM_HOLD_MS 5000
 #define AL_STREAM_TIMEOUT_MS 8000
 #define AL_WIZARD_LEASE_MS 9000
 #define AL_UDP_MAX_PAYLOAD 1200

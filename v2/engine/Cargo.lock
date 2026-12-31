@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "ambilight-core"
-version = "2.1.0"
+version = "2.3.0"
 dependencies = [
  "approx",
  "serde",
@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "ambilight-desktop"
-version = "2.1.0"
+version = "2.3.0"
 dependencies = [
  "ambilight-core",
  "block",
@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "ambilight-engine"
-version = "2.1.0"
+version = "2.3.0"
 dependencies = [
  "ambilight-core",
  "ambilight-desktop",

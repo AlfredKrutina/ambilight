@@ -284,7 +284,7 @@ pub fn conceal_phase(age_ms: u32, static_hold: bool) -> ConcealPhase {
     }
     if age_ms <= 150 {
         ConcealPhase::Track
-    } else if age_ms <= 1500 {
+    } else if age_ms <= 5000 {
         ConcealPhase::Hold
     } else {
         ConcealPhase::Fade

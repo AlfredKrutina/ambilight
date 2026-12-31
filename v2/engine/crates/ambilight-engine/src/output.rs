@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io::Write;
 use std::net::UdpSocket;
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -27,6 +28,9 @@ static TX_WINDOW_MS: AtomicU64 = AtomicU64::new(0);
 static TX_FPS: AtomicU32 = AtomicU32::new(0);
 static TX_FRAMES: AtomicU32 = AtomicU32::new(0);
 static TX_FRAME_WINDOW_MS: AtomicU64 = AtomicU64::new(0);
+/// After a successful USB frame, ignore Wi-Fi fallback for this long.
+pub const USB_GATE_MS: u64 = 1000;
+static LAST_USB_OK_MS: AtomicU64 = AtomicU64::new(0);
 static TX_FRAME_FPS: AtomicU32 = AtomicU32::new(0);
 static LAST_PACKET: AtomicU32 = AtomicU32::new(0);
 static FRAME_BYTES_SUM: AtomicU64 = AtomicU64::new(0);
@@ -166,6 +170,11 @@ fn scale_bri(rgb: &[[u8; 3]], bri: u8) -> Vec<[u8; 3]> {
         .collect()
 }
 
+/// Screen keepalive interval. Must stay well below firmware hold (5000 ms).
+pub const KEEPALIVE_MS: u64 = 150;
+pub const HW_STATIC_TEST_MS: u64 = 60_000;
+pub const HW_STATIC_TEST_COLOR: [u8; 3] = [32, 200, 96];
+
 fn stream_flags(ui_mode: &str, scene: &str, static_hold: bool) -> u8 {
     let mut flags = 0u8;
     if ui_mode == "light" || static_hold {
@@ -285,6 +294,10 @@ pub async fn push_lights(engine: &Engine) {
     if engine.sim {
         return;
     }
+    if engine.ha.handoff.lock().await.sleeping() {
+        engine.pipe.lock().await.last_drop_reason = "sleep_hold".into();
+        return;
+    }
     if engine.preview.lock().await.active {
         engine.pipe.lock().await.last_drop_reason = "preview_active".into();
         return;
@@ -317,8 +330,18 @@ pub async fn push_lights(engine: &Engine) {
 
     let now = crate::runtime::now_ms();
     let last_ms = *engine.last_send_rgb_ms.lock().await;
+    let last_tx = *engine.last_tx_ms.lock().await;
     let dt = now.saturating_sub(last_ms).min(80) as u32;
     *engine.last_send_rgb_ms.lock().await = now;
+    let keepalive_due = last_tx == 0 || now.saturating_sub(last_tx) >= KEEPALIVE_MS;
+    let prev_rgb = engine.last_rgb.lock().await.clone();
+    let frames_hash = hash_frames(&frames);
+    let letterbox = {
+        let lb = engine.letterbox.lock().await;
+        (lb.top, lb.bottom, lb.left, lb.right)
+    };
+    let backend = engine.capture_backend.lock().await.to_string();
+    let debug_on = crate::config::load().debug_color_log;
 
     if devices.is_empty() {
         engine.pipe.lock().await.last_drop_reason = "no_target".into();
@@ -331,6 +354,8 @@ pub async fn push_lights(engine: &Engine) {
     let mut transport = String::new();
     let mut target = String::new();
     let selected = engine.selected_id.lock().await.clone();
+    let map_started = std::time::Instant::now();
+    let mut send_ms = 0f32;
 
     for rec in &devices {
         let count = led_count(rec);
@@ -364,34 +389,43 @@ pub async fn push_lights(engine: &Engine) {
                 continue;
             }
             if frames.is_empty() {
-                continue;
+                if prev_rgb.is_empty() || !keepalive_due {
+                    continue;
+                }
+                fit_count(prev_rgb.clone(), count)
+            } else {
+                let sampled = sample_lut_cropped(lut, &frames, None);
+                if sampled.is_empty() || sample_is_fallback(&sampled) {
+                    if prev_rgb.is_empty() || !keepalive_due {
+                        engine.pipe.lock().await.last_drop_reason = "empty_lut".into();
+                        continue;
+                    }
+                    fit_count(prev_rgb.clone(), count)
+                } else {
+                    last_sample = sampled[sampled.len() / 2];
+                    let processed = apply_profile_rgb(profile, sampled, &prev_rgb, dt.max(1));
+                    fit_count(processed, count)
+                }
             }
-            let sampled = sample_lut_cropped(lut, &frames, None);
-            if sampled.is_empty() || sample_is_fallback(&sampled) {
-                engine.pipe.lock().await.last_drop_reason = "empty_lut".into();
-                continue;
-            }
-            last_sample = sampled[sampled.len() / 2];
-            let prev = engine.last_rgb.lock().await.clone();
-            let processed = apply_profile_rgb(profile, sampled, &prev, dt.max(1));
-            fit_count(processed, count)
         };
 
         let unchanged = ui_mode != "light"
             && ui_mode != "music"
-            && rgb == *engine.last_rgb.lock().await;
-        if unchanged && now.saturating_sub(last_ms) < 150 {
+            && rgb == prev_rgb;
+        if unchanged && !keepalive_due {
             engine.pipe.lock().await.last_drop_reason = "unchanged_hold".into();
             continue;
         }
-        // Live Screen/Music must not raise STATIC_HOLD just because a previous empty LUT froze.
-        let hold = ui_mode == "light" || (unchanged && ui_mode != "screen" && ui_mode != "music");
+        // Unchanged Screen keepalives raise STATIC_HOLD so firmware copies the last colors.
+        let hold = ui_mode == "light" || unchanged;
         let flags = stream_flags(&ui_mode, &scene, hold);
         if ui_mode != "music" && !rgb.is_empty() {
             *engine.last_rgb.lock().await = rgb.clone();
         }
         let scaled = if rec.v2 { scale_bri(&rgb, bri) } else { rgb };
+        let send_started = std::time::Instant::now();
         let path = dispatch(rec, bri, &scaled, flags);
+        send_ms += send_started.elapsed().as_secs_f32() * 1000.0;
         if !path.is_empty() {
             sent_any = true;
             if selected.as_deref() == Some(rec.id.0.as_str()) || target.is_empty() {
@@ -402,6 +436,8 @@ pub async fn push_lights(engine: &Engine) {
     }
 
     let mut pipe = engine.pipe.lock().await;
+    pipe.map_ms = (map_started.elapsed().as_secs_f32() * 1000.0 - send_ms).max(0.0);
+    pipe.send_ms = send_ms;
     pipe.lut_rect_count = rects;
     if last_sample != [0, 0, 0] {
         pipe.last_rgb_sample = last_sample;
@@ -415,6 +451,27 @@ pub async fn push_lights(engine: &Engine) {
         pipe.accepted_frames = pipe.accepted_frames.saturating_add(1);
         if pipe.last_drop_reason == "unchanged_hold" || pipe.last_drop_reason == "empty_lut" {
             pipe.last_drop_reason = "none".into();
+        }
+        drop(pipe);
+        *engine.last_tx_ms.lock().await = now;
+        if debug_on && ui_mode == "screen" && last_sample != [0, 0, 0] {
+            maybe_log_color_jump(
+                engine,
+                last_sample,
+                frames_hash,
+                &scene,
+                letterbox,
+                &backend,
+            )
+            .await;
+            let transport_now = engine.pipe.lock().await.active_transport.clone();
+            let mut watch = engine.color_watch.lock().await;
+            watch.frame_hash = frames_hash;
+            watch.scene = scene;
+            watch.letterbox = letterbox;
+            watch.backend = backend;
+            watch.transport = transport_now;
+            watch.sample = last_sample;
         }
     } else if pipe.last_drop_reason.is_empty() {
         pipe.last_drop_reason = "no_target".into();
@@ -434,6 +491,102 @@ pub async fn push_blackout(engine: &Engine) {
             FLAG_STATIC_HOLD,
         );
     }
+}
+
+async fn send_lamp_op_retry(rec: &DeviceRecord, op: serde_json::Value) -> bool {
+    if !rec.v2 {
+        return false;
+    }
+    for _ in 0..3 {
+        if crate::lamp::send_lamp_op(rec, op.clone()).await {
+            return true;
+        }
+    }
+    false
+}
+
+async fn force_lamp_off(engine: &Engine) {
+    push_blackout(engine).await;
+    let devices = engine.registry.lock().await.list();
+    for rec in devices {
+        if rec.v2 {
+            let _ = send_lamp_op_retry(&rec, serde_json::json!({"op": "bri", "v": 0})).await;
+            let _ = send_lamp_op_retry(&rec, serde_json::json!({"op": "off"})).await;
+        } else {
+            dispatch(&rec, 0, &solid(led_count(&rec), [0, 0, 0]), FLAG_STATIC_HOLD);
+        }
+    }
+    *engine.last_rgb.lock().await = Vec::new();
+}
+
+/// Stop Ambilight and put the lamp into the last HA state, or fully OFF.
+pub async fn push_sleep_handoff(engine: &Engine) {
+    if engine.sim {
+        return;
+    }
+    let restore = engine.ha.handoff.lock().await.sleep_restore_state();
+    if !restore.power || restore.bri == 0 {
+        force_lamp_off(engine).await;
+        return;
+    }
+    let devices = engine.registry.lock().await.list();
+    if devices.is_empty() {
+        force_lamp_off(engine).await;
+        return;
+    }
+    let mut restored_any = false;
+    for rec in &devices {
+        if rec.v2 {
+            let rgb = solid(
+                led_count(rec),
+                [
+                    ((restore.r as u16 * restore.bri as u16) / 100) as u8,
+                    ((restore.g as u16 * restore.bri as u16) / 100) as u8,
+                    ((restore.b as u16 * restore.bri as u16) / 100) as u8,
+                ],
+            );
+            dispatch(rec, restore.bri, &rgb, FLAG_STATIC_HOLD);
+            let bri_ok =
+                send_lamp_op_retry(rec, serde_json::json!({"op": "bri", "v": restore.bri})).await;
+            let color_ok = send_lamp_op_retry(
+                rec,
+                serde_json::json!({"op": "color", "r": restore.r, "g": restore.g, "b": restore.b}),
+            )
+            .await;
+            let on_ok = send_lamp_op_retry(rec, serde_json::json!({"op": "on"})).await;
+            if bri_ok && color_ok && on_ok {
+                restored_any = true;
+                continue;
+            }
+        } else {
+            let rgb = solid(
+                led_count(rec),
+                [
+                    ((restore.r as u16 * restore.bri as u16) / 100) as u8,
+                    ((restore.g as u16 * restore.bri as u16) / 100) as u8,
+                    ((restore.b as u16 * restore.bri as u16) / 100) as u8,
+                ],
+            );
+            if !dispatch(rec, restore.bri, &rgb, FLAG_STATIC_HOLD).is_empty() {
+                restored_any = true;
+                continue;
+            }
+        }
+        dispatch(
+            rec,
+            0,
+            &solid(led_count(rec), [0, 0, 0]),
+            FLAG_STATIC_HOLD,
+        );
+        if rec.v2 {
+            let _ = send_lamp_op_retry(rec, serde_json::json!({"op": "off"})).await;
+        }
+    }
+    if !restored_any {
+        force_lamp_off(engine).await;
+        return;
+    }
+    *engine.last_rgb.lock().await = Vec::new();
 }
 
 fn led_index_at(t: f32, count: u16) -> usize {
@@ -550,7 +703,13 @@ fn dispatch(rec: &DeviceRecord, bri: u8, rgb: &[[u8; 3]], flags: u8) -> &'static
     if rec.v2 {
         if let Some(path) = rec.usb_path.as_deref().filter(|s| !s.is_empty()) {
             if send_usb(path, rec, rgb, flags) {
+                LAST_USB_OK_MS.store(crate::runtime::now_ms(), Ordering::Relaxed);
                 return "usb";
+            }
+            let last_usb = LAST_USB_OK_MS.load(Ordering::Relaxed);
+            let now = crate::runtime::now_ms();
+            if last_usb != 0 && now.saturating_sub(last_usb) < USB_GATE_MS {
+                return "";
             }
         }
         if let Some(ip) = rec.ip.as_deref().filter(|s| !s.is_empty()) {
@@ -611,4 +770,159 @@ pub async fn apply_color(engine: &Engine, rgb: [u8; 3]) {
             .await;
         }
     }
+}
+
+fn hash_frames(frames: &[(String, FrameRgb)]) -> u64 {
+    let mut h = 1469598103934665603u64;
+    for (id, frame) in frames {
+        for b in id.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(1099511628211);
+        }
+        h ^= frame.w as u64;
+        h = h.wrapping_mul(1099511628211);
+        h ^= frame.h as u64;
+        let src = if frame.rgb.len() >= 3 {
+            frame.rgb.as_slice()
+        } else {
+            frame.bgra.as_slice()
+        };
+        if src.is_empty() {
+            continue;
+        }
+        let step = (src.len() / 1024).max(1);
+        let mut i = 0;
+        while i < src.len() {
+            h ^= src[i] as u64;
+            h = h.wrapping_mul(1099511628211);
+            i += step;
+        }
+    }
+    h
+}
+
+fn sample_delta(a: [u8; 3], b: [u8; 3]) -> u8 {
+    a[0].abs_diff(b[0]).max(a[1].abs_diff(b[1])).max(a[2].abs_diff(b[2]))
+}
+
+async fn maybe_log_color_jump(
+    engine: &Engine,
+    sample: [u8; 3],
+    frames_hash: u64,
+    scene: &str,
+    letterbox: (u32, u32, u32, u32),
+    backend: &str,
+) {
+    let watch = engine.color_watch.lock().await.clone();
+    if watch.sample == [0, 0, 0] {
+        return;
+    }
+    if sample_delta(watch.sample, sample) < 16 {
+        return;
+    }
+    let transport = engine.pipe.lock().await.active_transport.clone();
+    let lamp = engine.lamp_stats.lock().await.clone();
+    let rx_fps = lamp.get("rx_fps").and_then(|v| v.as_u64());
+    let lamp_mode = lamp.get("mode").and_then(|v| v.as_u64());
+    let source = if !watch.scene.is_empty() && watch.scene != scene {
+        "AUTO_SWITCH"
+    } else if watch.letterbox != (0, 0, 0, 0) && watch.letterbox != letterbox {
+        "LETTERBOX_OFFSET"
+    } else if !watch.backend.is_empty()
+        && watch.backend != backend
+        && (backend.contains("gdi")
+            || backend.contains("wgc")
+            || backend.contains("fallback")
+            || watch.backend.contains("dxgi"))
+    {
+        "DXGI_FALLBACK"
+    } else if !watch.transport.is_empty() && !transport.is_empty() && watch.transport != transport {
+        "USB_WIFI_SWITCH"
+    } else if rx_fps == Some(0) || lamp_mode == Some(3) {
+        "FW_TIMEOUT"
+    } else {
+        "FRAME_DELTA"
+    };
+    let line = format!(
+        "color_jump source={source} sample={:?}->{:?} hash={:#x}->{:#x} scene={}->{} letterbox={:?}->{:?} backend={}->{} transport={}->{} rx_fps={rx_fps:?}",
+        watch.sample,
+        sample,
+        watch.frame_hash,
+        frames_hash,
+        watch.scene,
+        scene,
+        watch.letterbox,
+        letterbox,
+        watch.backend,
+        backend,
+        watch.transport,
+        transport
+    );
+    tracing::info!("{line}");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(crate::config::log_path())
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+/// Send one fixed color with STATIC_HOLD, bypassing capture, for the hardware sanity test.
+pub async fn push_hw_static_test(engine: &Engine) {
+    if engine.sim {
+        return;
+    }
+    let now = crate::runtime::now_ms();
+    let until = *engine.hw_static_until_ms.lock().await;
+    if until == 0 {
+        return;
+    }
+    if now >= until {
+        *engine.hw_static_until_ms.lock().await = 0;
+        return;
+    }
+    let bri = (*engine.brightness.lock().await).min(100);
+    let devices = engine.registry.lock().await.list();
+    if devices.is_empty() {
+        engine.pipe.lock().await.last_drop_reason = "no_target".into();
+        return;
+    }
+    let mut sent_any = false;
+    let mut transport = String::new();
+    let mut target = String::new();
+    let selected = engine.selected_id.lock().await.clone();
+    for rec in &devices {
+        let count = led_count(rec);
+        let rgb = solid(count, HW_STATIC_TEST_COLOR);
+        let scaled = if rec.v2 { scale_bri(&rgb, bri) } else { rgb };
+        let path = dispatch(rec, bri, &scaled, FLAG_STATIC_HOLD);
+        if !path.is_empty() {
+            sent_any = true;
+            if selected.as_deref() == Some(rec.id.0.as_str()) || target.is_empty() {
+                target = rec.id.0.clone();
+                transport = path.to_string();
+            }
+        }
+    }
+    if sent_any {
+        *engine.last_tx_ms.lock().await = now;
+        let mut pipe = engine.pipe.lock().await;
+        pipe.accepted_frames = pipe.accepted_frames.saturating_add(1);
+        pipe.last_drop_reason = "hw_static_test".into();
+        if !target.is_empty() {
+            pipe.target_device_id = target;
+            pipe.active_transport = transport;
+        }
+    }
+}
+
+pub async fn start_hw_static_test(engine: &Engine) -> Result<u64, String> {
+    if engine.registry.lock().await.list().is_empty() {
+        return Err("no_target".into());
+    }
+    let until = crate::runtime::now_ms().saturating_add(HW_STATIC_TEST_MS);
+    *engine.hw_static_until_ms.lock().await = until;
+    push_hw_static_test(engine).await;
+    Ok(until)
 }

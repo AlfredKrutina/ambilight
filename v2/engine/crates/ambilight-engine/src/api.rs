@@ -61,6 +61,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/scan-lut", get(scan_lut))
         .route("/api/capture/pause", post(set_capture_pause))
         .route("/api/overlay", get(get_overlay).post(set_overlay))
+        .route("/api/hw/static-test", post(hw_static_test))
         .layer(CorsLayer::permissive())
         .with_state(engine)
 }
@@ -143,6 +144,10 @@ async fn status(State(engine): State<Arc<Engine>>) -> Json<Value> {
         obj.insert("tx".into(), tx);
         obj.insert("tx_fps".into(), json!(crate::output::measured_tx_fps()));
         obj.insert("capture_fps".into(), json!(pipe.capture_fps));
+        obj.insert("capture_ms".into(), json!(pipe.capture_ms));
+        obj.insert("map_ms".into(), json!(pipe.map_ms));
+        obj.insert("send_ms".into(), json!(pipe.send_ms));
+        obj.insert("engine_version".into(), json!(env!("CARGO_PKG_VERSION")));
         obj.insert("accepted_frames".into(), json!(pipe.accepted_frames));
         obj.insert("last_drop_reason".into(), json!(pipe.last_drop_reason));
         obj.insert("active_transport".into(), json!(pipe.active_transport));
@@ -155,6 +160,11 @@ async fn status(State(engine): State<Arc<Engine>>) -> Json<Value> {
         obj.insert("light_profile".into(), json!(engine.light_profile.lock().await.clone()));
         obj.insert("stream_encoding".into(), json!(engine.stream_encoding.lock().await.clone()));
         obj.insert("capture_error".into(), json!(engine.capture.lock().await.last_error()));
+        let hw_until = *engine.hw_static_until_ms.lock().await;
+        let now = crate::runtime::now_ms();
+        let hw_left = hw_until.saturating_sub(now);
+        obj.insert("hw_static_test".into(), json!(hw_left > 0));
+        obj.insert("hw_static_test_left_ms".into(), json!(hw_left));
     }
     Json(body)
 }
@@ -419,6 +429,7 @@ async fn set_config(Json(body): Json<AppConfig>) -> Json<Value> {
     cfg.auto_switch = body.auto_switch;
     cfg.allow_auto_music = body.allow_auto_music;
     cfg.performance = body.performance;
+    cfg.debug_color_log = body.debug_color_log;
     cfg.startup_mode = config::migrate_mode(&cfg.startup_mode);
     cfg.stream_encoding = if body.stream_encoding == "compat" {
         "compat".into()
@@ -714,6 +725,7 @@ async fn set_layout(
         }
     }
     *engine.strips.lock().await = strips;
+    engine.align_strips_to_devices().await;
     engine.rebuild_lut().await;
     let mut cfg = config::load();
     cfg.saved_layout = engine.strips.lock().await.clone();
@@ -1135,4 +1147,16 @@ async fn set_capture_pause(
 ) -> Json<Value> {
     engine.capture.lock().await.set_paused(body.paused);
     Json(json!({ "ok": true, "paused": body.paused }))
+}
+
+async fn hw_static_test(State(engine): State<Arc<Engine>>) -> Json<Value> {
+    match crate::output::start_hw_static_test(&engine).await {
+        Ok(until) => Json(json!({
+            "ok": true,
+            "duration_ms": crate::output::HW_STATIC_TEST_MS,
+            "until_ms": until,
+            "color": crate::output::HW_STATIC_TEST_COLOR,
+        })),
+        Err(e) => Json(json!({ "ok": false, "error": e })),
+    }
 }

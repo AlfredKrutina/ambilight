@@ -197,36 +197,29 @@ pub fn apply_profile_rgb(
     if profile == ScreenProfile::Gaming {
         smoothed
     } else {
-        apply_dark_deadzone(prev, smoothed)
+        apply_settled_hysteresis(prev, smoothed, 2)
     }
 }
 
-fn apply_dark_deadzone(prev: &[[u8; 3]], next: Vec<[u8; 3]>) -> Vec<[u8; 3]> {
-    if prev.len() != next.len() {
+/// Hold the previous pixel when every channel moved by at most `max_step`.
+fn apply_settled_hysteresis(prev: &[[u8; 3]], next: Vec<[u8; 3]>, max_step: u8) -> Vec<[u8; 3]> {
+    if prev.len() != next.len() || max_step == 0 {
         return next;
     }
     next.into_iter()
         .zip(prev.iter())
         .map(|(n, p)| {
-            let dark = n[0].max(n[1]).max(n[2]) <= 24 && p[0].max(p[1]).max(p[2]) <= 24;
-            if !dark {
-                return n;
+            let delta = n[0]
+                .abs_diff(p[0])
+                .max(n[1].abs_diff(p[1]))
+                .max(n[2].abs_diff(p[2]));
+            if delta <= max_step {
+                *p
+            } else {
+                n
             }
-            [
-                deadzone_channel(p[0], n[0]),
-                deadzone_channel(p[1], n[1]),
-                deadzone_channel(p[2], n[2]),
-            ]
         })
         .collect()
-}
-
-fn deadzone_channel(prev: u8, next: u8) -> u8 {
-    if prev.abs_diff(next) <= 2 {
-        prev
-    } else {
-        next
-    }
 }
 
 #[cfg(test)]
@@ -272,6 +265,26 @@ mod tests {
     fn gaming_ema_passthrough() {
         let prev = vec![[0, 0, 0]; 2];
         let next = vec![[10, 20, 30]; 2];
+        let out = apply_profile_rgb(ScreenProfile::Gaming, next.clone(), &prev, 16);
+        assert_eq!(out, next);
+    }
+
+    #[test]
+    fn settled_hysteresis_holds_two_step_noise() {
+        let prev = vec![[100, 80, 60]];
+        let next = apply_profile_rgb(
+            crate::detector::ScreenProfile::Neutral,
+            vec![[101, 81, 59]],
+            &prev,
+            50,
+        );
+        assert_eq!(next, prev);
+    }
+
+    #[test]
+    fn gaming_does_not_hold_one_step_noise() {
+        let prev = vec![[10, 20, 30]];
+        let next = vec![[11, 20, 30]];
         let out = apply_profile_rgb(ScreenProfile::Gaming, next.clone(), &prev, 16);
         assert_eq!(out, next);
     }

@@ -36,6 +36,15 @@ pub struct CaptureSession {
     wgc: Option<wgc::WgcCap>,
 }
 
+/// ACCESS_LOST / DuplicateOutput retry delays: 100 → 250 → 500 → 1000 ms.
+fn next_dxgi_backoff_ms(current: u64) -> u64 {
+    match current {
+        0 | 100 => 250,
+        250 => 500,
+        _ => 1000,
+    }
+}
+
 impl CaptureSession {
     pub fn pause(&mut self, _paused: bool) {
         // Screen capture stays alive. Blackout is only for lock/sleep/display-off.
@@ -147,7 +156,7 @@ impl CaptureSession {
                         self.dxgi_backoff_ms = 100;
                     }
                     self.dxgi_next_retry_ms = self.last_now_ms.saturating_add(self.dxgi_backoff_ms);
-                    self.dxgi_backoff_ms = (self.dxgi_backoff_ms.saturating_mul(2)).min(1000).max(100);
+                    self.dxgi_backoff_ms = next_dxgi_backoff_ms(self.dxgi_backoff_ms);
                     self.last_error = format!(
                         "DXGI DuplicateOutput failed for {}",
                         mon.monitor_stable_id
@@ -188,7 +197,7 @@ impl CaptureSession {
                     self.dxgi_backoff_ms = 100;
                 }
                 self.dxgi_next_retry_ms = self.last_now_ms.saturating_add(self.dxgi_backoff_ms);
-                self.dxgi_backoff_ms = (self.dxgi_backoff_ms.saturating_mul(2)).min(1000).max(100);
+                self.dxgi_backoff_ms = next_dxgi_backoff_ms(self.dxgi_backoff_ms);
                 self.dxgi_fail_streak = self.dxgi_fail_streak.saturating_add(1);
                 None
             }
@@ -391,7 +400,7 @@ pub fn sample_lut_cropped(
     for led in &lut.leds {
         if let Some(rect) = &led.rect {
             if let Some((_, frame)) = frames.iter().find(|(id, _)| id == &rect.monitor_stable_id) {
-                out.push(median_rect(frame, rect));
+                out.push(mean_rect(frame, rect));
                 continue;
             }
         } else if !led.taps.is_empty() {
@@ -404,7 +413,7 @@ pub fn sample_lut_cropped(
                     w: 1,
                     h: 1,
                 };
-                out.push(median_rect(frame, &rect));
+                out.push(mean_rect(frame, &rect));
                 continue;
             }
         }
@@ -413,7 +422,7 @@ pub fn sample_lut_cropped(
     out
 }
 
-/// Per-channel median. Even counts use the upper of the two central samples.
+/// Per-channel median. Kept for tests that still describe the old hue-jump failure.
 pub fn median_u8(samples: &mut [u8]) -> u8 {
     let n = samples.len();
     if n == 0 {
@@ -424,7 +433,8 @@ pub fn median_u8(samples: &mut [u8]) -> u8 {
     *m
 }
 
-fn median_rect(frame: &FrameRgb, rect: &LedSampleRect) -> [u8; 3] {
+/// Linear mean of the zone. Independent R/G/B medians can jump hue on mixed edges.
+fn mean_rect(frame: &FrameRgb, rect: &LedSampleRect) -> [u8; 3] {
     let mut rs = [0u8; 256];
     let mut gs = [0u8; 256];
     let mut bs = [0u8; 256];
@@ -432,11 +442,16 @@ fn median_rect(frame: &FrameRgb, rect: &LedSampleRect) -> [u8; 3] {
     if n == 0 {
         return [8, 6, 4];
     }
-    [
-        median_u8(&mut rs[..n]),
-        median_u8(&mut gs[..n]),
-        median_u8(&mut bs[..n]),
-    ]
+    let mut sr = 0u32;
+    let mut sg = 0u32;
+    let mut sb = 0u32;
+    for i in 0..n {
+        sr += rs[i] as u32;
+        sg += gs[i] as u32;
+        sb += bs[i] as u32;
+    }
+    let n = n as u32;
+    [(sr / n) as u8, (sg / n) as u8, (sb / n) as u8]
 }
 
 fn collect_rect_samples(
@@ -995,8 +1010,8 @@ mod tests {
     }
 
     #[test]
-    fn median_stays_dark_red_not_pink() {
-        let frame = bgra_frame(10, 10, |x, _| {
+    fn mean_includes_white_stripe_without_median_reject() {
+        let frame = bgra_frame(10, 1, |x, _| {
             if x == 0 {
                 [255, 255, 255]
             } else {
@@ -1011,15 +1026,16 @@ mod tests {
                     x: 0,
                     y: 0,
                     w: 10,
-                    h: 10,
+                    h: 1,
                 }),
                 fallback_ambient: false,
             }],
         };
         let sampled = sample_lut(&lut, &[("m1".into(), frame)]);
-        assert_eq!(sampled[0], [120, 8, 8], "median must ignore the 10% white stripe");
-        let avg_r = (255 + 120 * 9) / 10;
-        assert_ne!(sampled[0][0], avg_r as u8);
+        let avg_r = ((255 + 120 * 9) / 10) as u8;
+        let avg_g = ((255 + 8 * 9) / 10) as u8;
+        assert_eq!(sampled[0], [avg_r, avg_g, avg_g], "zone sample must be the linear mean");
+        assert_ne!(sampled[0], [120, 8, 8], "mean must not ignore the white stripe the way median did");
     }
 
     #[test]
@@ -1055,7 +1071,37 @@ mod tests {
     }
 
     #[test]
-    fn median_rect_sees_magenta_and_yellow_edges() {
+    fn independent_channel_medians_jump_hue_on_rgb_primaries() {
+        let mut rs = [255u8, 0, 0];
+        let mut gs = [0u8, 255, 0];
+        let mut bs = [0u8, 0, 255];
+        let median = [median_u8(&mut rs), median_u8(&mut gs), median_u8(&mut bs)];
+        assert_eq!(median, [0, 0, 0], "per-channel median of RGB primaries collapses to black");
+        let frame = bgra_frame(3, 1, |x, _| match x {
+            0 => [255, 0, 0],
+            1 => [0, 255, 0],
+            _ => [0, 0, 255],
+        });
+        let lut = SamplingLut {
+            leds: vec![LedSample {
+                taps: vec![],
+                rect: Some(LedSampleRect {
+                    monitor_stable_id: "m1".into(),
+                    x: 0,
+                    y: 0,
+                    w: 3,
+                    h: 1,
+                }),
+                fallback_ambient: false,
+            }],
+        };
+        let sampled = sample_lut(&lut, &[("m1".into(), frame)]);
+        assert_eq!(sampled[0], [85, 85, 85], "linear mean keeps a neutral mix instead of a hue jump");
+        assert_ne!(sampled[0], median);
+    }
+
+    #[test]
+    fn mean_rect_sees_magenta_and_yellow_edges() {
         let frame = bgra_frame(32, 18, |x, y| {
             if y < 3 {
                 [255, 0, 255]
@@ -1100,6 +1146,15 @@ mod tests {
         assert_eq!(sampled[1], [255, 255, 0], "bottom band must be yellow");
         assert_ne!(sampled[0], [8, 6, 4]);
         assert_ne!(sampled[1], sampled[0]);
+    }
+
+    #[test]
+    fn dxgi_backoff_follows_100_250_500_1000() {
+        assert_eq!(next_dxgi_backoff_ms(0), 250);
+        assert_eq!(next_dxgi_backoff_ms(100), 250);
+        assert_eq!(next_dxgi_backoff_ms(250), 500);
+        assert_eq!(next_dxgi_backoff_ms(500), 1000);
+        assert_eq!(next_dxgi_backoff_ms(1000), 1000);
     }
 }
 

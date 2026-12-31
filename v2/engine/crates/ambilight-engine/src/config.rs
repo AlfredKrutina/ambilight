@@ -75,6 +75,9 @@ pub struct AppConfig {
     pub saved_brightness: u8,
     #[serde(default)]
     pub letterbox: bool,
+    /// When true, sudden LED color jumps are written to engine.log. Off in normal use.
+    #[serde(default)]
+    pub debug_color_log: bool,
 }
 
 fn default_entity() -> String {
@@ -169,6 +172,7 @@ impl Default for AppConfig {
             saved_power: true,
             saved_brightness: default_brightness(),
             letterbox: false,
+            debug_color_log: false,
         }
     }
 }

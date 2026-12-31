@@ -483,16 +483,15 @@ pub fn default_corner_leds_ex(
     layout_from_corners(shape, clockwise, start, mon, corners, led_count.max(1))
 }
 
-/// Keep one coherent mapping: start LED 0, open end at led_count-1, rising corner indices.
+/// Keep one coherent mapping: start LED may be offset, open end at led_count-1, rising corner indices.
 pub fn normalize_layout(layout: &mut StripLayout, led_count: u16) {
     let n = led_count.max(1);
     if layout.corners.len() < 2 {
         return;
     }
-    layout.start_led = 0;
     layout.end_led = n.saturating_sub(1);
     if let Some(first) = layout.corners.first_mut() {
-        first.led_index = 0;
+        first.led_index = first.led_index.min(n.saturating_sub(1));
     }
     let closed = layout.shape == "ring" || layout.shape == "bridge";
     if closed && layout.corners.len() >= 3 {
@@ -525,6 +524,15 @@ pub fn normalize_layout(layout: &mut StripLayout, led_count: u16) {
             layout.corners[i].led_index = layout.corners[i].led_index.min(max_here);
         }
     }
+    if layout.corners.len() > 1 {
+        let second = layout.corners[1].led_index;
+        if let Some(first) = layout.corners.first_mut() {
+            if first.led_index >= second {
+                first.led_index = second.saturating_sub(1);
+            }
+        }
+    }
+    layout.start_led = layout.corners.first().map(|c| c.led_index).unwrap_or(0);
     layout.corner_1_led = layout.corners.get(1).map(|c| c.led_index).unwrap_or(0);
     layout.corner_2_led = layout
         .corners
@@ -536,6 +544,33 @@ pub fn normalize_layout(layout: &mut StripLayout, led_count: u16) {
         .get(3)
         .map(|c| c.led_index)
         .unwrap_or(layout.corner_2_led);
+}
+
+/// Scale corner LED indices from one strip length to another, then normalize.
+pub fn rescale_layout_count(layout: &mut StripLayout, old_count: u16, new_count: u16) {
+    let old_n = old_count.max(1) as u32;
+    let new_n = new_count.max(1);
+    if old_count.max(1) != new_n {
+        for corner in &mut layout.corners {
+            let scaled = ((corner.led_index as u32 * new_n as u32) + old_n / 2) / old_n;
+            corner.led_index = (scaled as u16).min(new_n.saturating_sub(1));
+        }
+    }
+    normalize_layout(layout, new_n);
+}
+
+/// Keep strip.led_count aligned with the lamp and scale corners instead of clamping them.
+pub fn align_strip_to_led_count(strip: &mut StripDevice, led_count: u16) {
+    let new_n = led_count.max(1);
+    let old_n = strip.led_count.max(1);
+    if let Some(layout) = strip.layout.as_mut() {
+        if old_n != new_n {
+            rescale_layout_count(layout, old_n, new_n);
+        } else {
+            normalize_layout(layout, new_n);
+        }
+    }
+    strip.led_count = new_n;
 }
 
 fn uv_on_edge(a: &CornerAnchor, b: &CornerAnchor, t: f32) -> (f32, f32, String) {
@@ -574,36 +609,61 @@ fn sample_layout_led(
             };
         }
     }
-    let mut corners = layout.corners.clone();
-    corners.sort_by_key(|c| c.led_index);
-    if layout.shape == "ring" || layout.shape == "bridge" {
-        if corners.first().map(|c| c.led_index) != corners.last().map(|c| c.led_index) {
-            if let Some(first) = corners.first().cloned() {
-                corners.push(CornerAnchor {
-                    led_index: led_count,
-                    ..first
-                });
-            }
+    let closed = layout.shape == "ring" || layout.shape == "bridge";
+    let corners = &layout.corners;
+    let n = corners.len();
+    if !closed {
+        let start = corners[0].led_index;
+        let end = corners[n - 1].led_index;
+        if led < start || led > end {
+            return LedSample {
+                taps: vec![],
+                rect: None,
+                fallback_ambient: true,
+            };
         }
     }
-    for w in corners.windows(2) {
-        let a = &w[0];
-        let b = &w[1];
-        if led >= a.led_index && led <= b.led_index {
-            let span = (b.led_index.saturating_sub(a.led_index)).max(1) as f32;
-            let t = (led.saturating_sub(a.led_index)) as f32 / span;
-            let (u, v, mon_id) = uv_on_edge(a, b, t);
-            return sample_for_anchor(
-                monitors,
-                &AnchorPoint {
-                    led_index: led,
-                    monitor_stable_id: mon_id,
-                    u,
-                    v,
-                    sample_depth: 0.08,
-                },
-            );
+    let edge_n = if closed { n } else { n.saturating_sub(1) };
+    for i in 0..edge_n {
+        let a = &corners[i];
+        let b = &corners[(i + 1) % n];
+        let wrap = closed && i + 1 == edge_n && b.led_index <= a.led_index;
+        let on_edge = if wrap {
+            led >= a.led_index || led < b.led_index
+        } else if !closed && i + 1 == edge_n {
+            led >= a.led_index && led <= b.led_index
+        } else {
+            led >= a.led_index && led < b.led_index
+        };
+        if !on_edge {
+            continue;
         }
+        let (span, dist) = if wrap {
+            let span = (led_count.saturating_sub(a.led_index) as u32)
+                .saturating_add(b.led_index as u32)
+                .max(1) as f32;
+            let dist = if led >= a.led_index {
+                (led - a.led_index) as f32
+            } else {
+                (led_count.saturating_sub(a.led_index) as u32).saturating_add(led as u32) as f32
+            };
+            (span, dist)
+        } else {
+            let span = (b.led_index.saturating_sub(a.led_index)).max(1) as f32;
+            (span, led.saturating_sub(a.led_index) as f32)
+        };
+        let t = (dist / span).clamp(0.0, 1.0);
+        let (u, v, mon_id) = uv_on_edge(a, b, t);
+        return sample_for_anchor(
+            monitors,
+            &AnchorPoint {
+                led_index: led,
+                monitor_stable_id: mon_id,
+                u,
+                v,
+                sample_depth: 0.08,
+            },
+        );
     }
     sample_for_anchor(
         monitors,

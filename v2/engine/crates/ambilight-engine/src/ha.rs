@@ -61,7 +61,10 @@ pub fn spawn(engine: Arc<Engine>) {
             if engine.ha.configured() {
                 if let Err(e) = sync_once(&engine).await {
                     tracing::debug!("HA sync: {e}");
+                    engine.ha.handoff.lock().await.mark_offline();
                 }
+            } else {
+                engine.ha.handoff.lock().await.mark_offline();
             }
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
@@ -102,11 +105,13 @@ async fn sync_once(engine: &Engine) -> anyhow::Result<()> {
     let mut h = engine.ha.handoff.lock().await;
     h.mark_online();
     h.apply_ha_command(st.clone());
+    let sleeping = h.sleeping();
     drop(h);
-    if engine
-        .active_owner()
-        .await
-        .allows(ambilight_core::owner::LeaseOwner::Ha)
+    if !sleeping
+        && engine
+            .active_owner()
+            .await
+            .allows(ambilight_core::owner::LeaseOwner::Ha)
     {
         *engine.power.lock().await = st.power;
         *engine.brightness.lock().await = st.bri;
