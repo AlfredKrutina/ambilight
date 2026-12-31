@@ -264,6 +264,60 @@ export function defaultCornerLeds(
   return leds;
 }
 
+/** Scale corner indices from one strip length to another, then keep them valid. */
+export function scaleCornerLeds(corners: number[], fromCount: number, toCount: number, closed: boolean): number[] {
+  const from = Math.max(1, fromCount);
+  const to = Math.max(1, toCount);
+  if (!corners.length) return [];
+  if (from === to) return sanitizeCornerLeds(corners, to, closed);
+  return sanitizeCornerLeds(
+    corners.map((v) => Math.round((Math.max(0, v) * to) / from)),
+    to,
+    closed,
+  );
+}
+
+/** Keep corner LEDs in 0..ledCount-1 with strictly rising indices. Start may be offset. */
+export function sanitizeCornerLeds(corners: number[], ledCount: number, closed: boolean): number[] {
+  const n = Math.max(1, ledCount);
+  if (!corners.length) return [];
+  const next = corners.map((v) => Math.max(0, Math.min(n - 1, Math.round(Number(v) || 0))));
+  if (!closed) next[next.length - 1] = n - 1;
+  const startHi = next.length > 1 ? Math.max(0, (next[1] ?? n) - 1) : n - 1;
+  next[0] = Math.max(0, Math.min(startHi, next[0] ?? 0));
+  for (let i = 1; i < next.length; i++) {
+    const lo = (next[i - 1] ?? 0) + 1;
+    const hi = i === next.length - 1 ? n - 1 : Math.max(lo, (next[i + 1] ?? n) - 1);
+    next[i] = Math.max(lo, Math.min(Math.min(n - 1, hi), next[i] ?? 0));
+  }
+  if (next.length > 1) {
+    next[0] = Math.max(0, Math.min((next[1] ?? n) - 1, next[0] ?? 0));
+  }
+  return next;
+}
+
+export function clampCornerLed(
+  corners: number[],
+  index: number,
+  value: number,
+  ledCount: number,
+  closed: boolean,
+): number {
+  const n = Math.max(1, ledCount);
+  const len = corners.length;
+  if (len < 1) return 0;
+  const i = Math.max(0, Math.min(len - 1, index));
+  if (!closed && i === len - 1) return n - 1;
+  const raw = Math.max(0, Math.min(n - 1, Math.round(Number(value) || 0)));
+  const lo = i === 0 ? 0 : (corners[i - 1] ?? 0) + 1;
+  const hi = i === 0
+    ? Math.max(0, (corners[1] ?? n) - 1)
+    : i === len - 1
+      ? n - 1
+      : Math.max(lo, (corners[i + 1] ?? n) - 1);
+  return Math.max(lo, Math.min(hi, raw));
+}
+
 /** LED counts per edge. Always sums to ledCount. */
 export function edgeLedCounts(corners: number[], ledCount: number, closed: boolean): number[] {
   if (corners.length < 2 || ledCount < 1) return [];
@@ -299,7 +353,11 @@ export function pointOnMappedPath(
   if (pts.length === 1 || ledCount <= 1) return { ...pts[0] };
   const counts = edgeLedCounts(corners, ledCount, closed);
   if (!counts.length) return pointOnPolyline(pts, led / Math.max(1, ledCount - 1));
-  let remain = Math.max(0, Math.min(ledCount - 1, led));
+  const origin = corners[0] ?? 0;
+  const clampedLed = Math.max(0, Math.min(ledCount - 1, led));
+  let remain = closed
+    ? ((clampedLed - origin) % ledCount + ledCount) % ledCount
+    : Math.max(0, clampedLed - origin);
   const edgeN = Math.min(counts.length, pts.length - 1);
   for (let i = 0; i < edgeN; i++) {
     const span = Math.max(1, counts[i]);

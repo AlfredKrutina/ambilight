@@ -566,6 +566,9 @@ export default function App() {
               <div><span>{t.dropReason}</span><span>{status?.last_drop_reason || "none"}</span></div>
               <div><span>{t.ledCount}</span><span>{selectedLamp && ledCountOrUnset(selectedLamp.led_count) ? `${selectedLamp.led_count}${selectedLamp.led_count_pending ? ` · ${t.pendingSync}` : ""}` : "—"}</span></div>
               <div><span>{t.txFps}</span><span>{txHz == null ? "—" : `${txHz} Hz`}</span></div>
+              <div><span>{t.captureMs}</span><span>{status?.capture_ms != null ? `${status.capture_ms.toFixed(1)} ms` : "—"}</span></div>
+              <div><span>{t.mapMs}</span><span>{status?.map_ms != null ? `${status.map_ms.toFixed(1)} ms` : "—"}</span></div>
+              <div><span>{t.sendMs}</span><span>{status?.send_ms != null ? `${status.send_ms.toFixed(1)} ms` : "—"}</span></div>
               <div><span>{t.rxFps}</span><span>{rxHz == null ? "—" : rxHz === 0 ? t.rxZero : `${rxHz} Hz`}</span></div>
               <div><span>kbps</span><span>{status?.kbps ?? "—"}</span></div>
               <div><span>pkt B</span><span>{status?.avg_packet_bytes ?? "—"}</span></div>
@@ -601,7 +604,6 @@ export default function App() {
             rxHz={rxHz}
             engineOk={engineOk}
             dragging={dragging}
-            onPower={togglePower}
             onBri={(v) => {
               holdBri.current = v;
               briHoldUntil.current = Date.now() + 300;
@@ -1023,7 +1025,6 @@ const HeroStage = memo(function HeroStage({
   rxHz,
   engineOk,
   dragging,
-  onPower,
   onBri,
   onMode,
   onFail,
@@ -1047,7 +1048,6 @@ const HeroStage = memo(function HeroStage({
   rxHz?: number | null;
   engineOk: boolean;
   dragging: MutableRefObject<boolean>;
-  onPower: () => void;
   onBri: (v: number) => void;
   onMode: (m: Mode) => void;
   onFail: (retry?: () => void) => void;
@@ -1113,16 +1113,6 @@ const HeroStage = memo(function HeroStage({
             );
           })}
         </select>
-        <button
-          className={`power-btn power-toggle${power ? " on" : " off"}`}
-          title={power ? t.on : t.off}
-          aria-label={power ? t.on : t.off}
-          aria-pressed={power}
-          onClick={onPower}
-        >
-          <Power size={16} fill={power ? "currentColor" : "none"} />
-          <span>{power ? t.poweredOn : t.poweredOff}</span>
-        </button>
       </div>
       <div className="hero-center">
         <LightScrubber
@@ -1278,6 +1268,9 @@ function SettingsView({
   const [autoSwitch, setAutoSwitch] = useState(false);
   const [wake, setWake] = useState("restore");
   const [perf, setPerf] = useState("auto");
+  const [debugColorLog, setDebugColorLog] = useState(false);
+  const [staticTestMsg, setStaticTestMsg] = useState("");
+  const [staticTestBusy, setStaticTestBusy] = useState(false);
 
   useEffect(() => {
     api
@@ -1290,6 +1283,7 @@ function SettingsView({
         setAutoSwitch(r.config.auto_switch);
         setWake(r.config.wake || "restore");
         setPerf(r.config.performance || "auto");
+        setDebugColorLog(!!r.config.debug_color_log);
         setHaUrl(r.config.ha_url || "");
       })
       .catch(() => undefined);
@@ -1317,12 +1311,13 @@ function SettingsView({
         start_minimized: startMin,
         auto_switch: autoSwitch,
         performance: perf,
+        debug_color_log: debugColorLog,
         ...patch,
       };
       setCfg(next);
       api.saveConfig(next).catch(() => onFail(() => persist(patch)));
     },
-    [autoSwitch, cfg, haUrl, onFail, perf, startMin, startWin, tokenSet, wake],
+    [autoSwitch, cfg, debugColorLog, haUrl, onFail, perf, startMin, startWin, tokenSet, wake],
   );
 
   return (
@@ -1411,9 +1406,36 @@ function SettingsView({
         <div className="settings-card">
           <h3>{t.system}</h3>
           <div className="row">
+            <div className="row-left">{t.staticColorTest}</div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              {staticTestMsg && <span className="inline-engine">{staticTestMsg}</span>}
+              <button
+                className="tiny"
+                disabled={staticTestBusy || !!status?.hw_static_test}
+                onClick={() => {
+                  setStaticTestBusy(true);
+                  api
+                    .hwStaticTest()
+                    .then((r) => {
+                      setStaticTestMsg(r.ok ? t.staticColorTestOk : `${t.staticColorTestFail}${r.error ? `: ${r.error}` : ""}`);
+                    })
+                    .catch(() => {
+                      setStaticTestMsg(t.staticColorTestFail);
+                      onFail();
+                    })
+                    .finally(() => setStaticTestBusy(false));
+                }}
+              >
+                {status?.hw_static_test
+                  ? `${t.staticColorTestRunning} ${Math.ceil((status.hw_static_test_left_ms || 0) / 1000)}s`
+                  : t.staticColorTest}
+              </button>
+            </div>
+          </div>
+          <div className="row">
             <div className="row-left">{t.updates}</div>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span className="inline-engine">{checked ? t.upToDate : "App 2.1.0"}</span>
+              <span className="inline-engine">{checked ? t.upToDate : `App ${status?.engine_version || "2.3.0"}`}</span>
               <button className="tiny" onClick={() => setChecked(true)}>
                 {t.check}
               </button>
@@ -1497,6 +1519,17 @@ function SettingsView({
                   </button>
                   {haMsg && <span className="inline-engine">{haMsg}</span>}
                 </div>
+              </div>
+              <div className="row">
+                <div className="row-left">{t.debugColorLog}</div>
+                <LiquidSwitch
+                  label={t.debugColorLog}
+                  on={debugColorLog}
+                  onChange={(v) => {
+                    setDebugColorLog(v);
+                    persist({ debug_color_log: v });
+                  }}
+                />
               </div>
               <div className="row">
                 <div className="row-left">{t.logPath}</div>

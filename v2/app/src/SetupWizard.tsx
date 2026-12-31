@@ -45,8 +45,12 @@ export function SetupWizard({
   const [scanIp, setScanIp] = useState("");
   const [picked, setPicked] = useState(initialId || "");
   const [name, setName] = useState("");
-  const [count, setCount] = useState(60);
+  const initialLamp = lamps.find((d) => deviceId(d) === (initialId || ""));
+  const [count, setCount] = useState(
+    initialLamp && initialLamp.led_count >= 1 ? initialLamp.led_count : 60,
+  );
   const [layout, setLayout] = useState<StripLayout | null>(null);
+  const hydrated = useRef("");
   const [extended, setExtended] = useState(false);
   const previewTimer = useRef<number | null>(null);
   const lastPreview = useRef(0);
@@ -89,6 +93,23 @@ export function SetupWizard({
   useEffect(() => {
     if (!picked && found[0]) setPicked(deviceId(found[0]));
   }, [found, picked]);
+
+  useEffect(() => {
+    if (!picked || hydrated.current === picked) return;
+    hydrated.current = picked;
+    const lamp = lamps.find((d) => deviceId(d) === picked);
+    if (lamp?.display_name) setName(lamp.display_name);
+    if (lamp && lamp.led_count >= 1) setCount(lamp.led_count);
+    api
+      .layout()
+      .then((rows) => {
+        const hit = (rows as { device_id?: string; led_count?: number; layout?: StripLayout }[]).find(
+          (s) => s.device_id === picked,
+        );
+        if (hit?.layout?.corners?.length) setLayout(hit.layout);
+      })
+      .catch(() => undefined);
+  }, [picked, lamps]);
 
 
   useEffect(() => {
@@ -272,6 +293,7 @@ export function SetupWizard({
               freshLayout
               seedLayout={layout}
               variant="shape"
+              live={false}
               onLayout={setLayout}
             />
             <div className="add-lamp-actions">
@@ -294,6 +316,7 @@ export function SetupWizard({
               freshLayout
               seedLayout={layout}
               variant="corners"
+              live={false}
               onLayout={setLayout}
             />
             <div className="add-lamp-actions">

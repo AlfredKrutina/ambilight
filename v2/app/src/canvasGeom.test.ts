@@ -2,6 +2,7 @@ import {
   defaultCornerLeds,
   dist,
   edgeLedCounts,
+  scaleCornerLeds,
   ledNumberAt,
   pointOnPolyline,
   polylineLength,
@@ -59,5 +60,7 @@ const uEdges = edgeLedCounts(uCorners, 108, false);
 assert(uCorners.length === 4, "U shape has 4 vertices");
 assert(uEdges.reduce((a, b) => a + b, 0) === 108, "open U edges must sum to 108/108");
 assert(uCorners[0] === 0 && uCorners[uCorners.length - 1] === 107, "open strip uses LED 0 and LED N-1");
+const scaled = scaleCornerLeds([0, 34, 53, 87], 108, 106, true);
+assert(scaled[0] === 0 && scaled[1] === 33 && scaled[2] === 52 && scaled[3] === 85, "108→106 keeps corner proportions");
 
 console.log("canvasGeom tests ok");

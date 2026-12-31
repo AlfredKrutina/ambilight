@@ -40,6 +40,10 @@ export type Status = {
   tx_fps?: number | null;
   delta_ratio?: number | null;
   capture_fps?: number | null;
+  capture_ms?: number | null;
+  map_ms?: number | null;
+  send_ms?: number | null;
+  engine_version?: string | null;
   last_drop_reason?: string | null;
   music_energy?: number | null;
   music_profile?: string | null;
@@ -48,6 +52,8 @@ export type Status = {
   lut_rect_count?: number | null;
   active_transport?: string | null;
   capture_error?: string | null;
+  hw_static_test?: boolean;
+  hw_static_test_left_ms?: number | null;
 };
 
 export type Device = {
@@ -111,6 +117,7 @@ export type AppConfig = {
   start_minimized: boolean;
   auto_switch: boolean;
   performance: string;
+  debug_color_log?: boolean;
 };
 
 export function deviceId(d: Device): string {
@@ -277,6 +284,11 @@ export const api = {
     ),
   overlayStatus: () =>
     req<{ on: boolean; affinity_ok: boolean; hwnds: number; warning?: string | null }>("/api/overlay"),
+  hwStaticTest: () =>
+    req<{ ok: boolean; error?: string; duration_ms?: number; color?: [number, number, number] }>(
+      "/api/hw/static-test",
+      { method: "POST", body: JSON.stringify({}) },
+    ),
   legacyOta: (id?: string) =>
     req<{
       ok: boolean;
