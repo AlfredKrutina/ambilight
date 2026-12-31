@@ -163,7 +163,7 @@ impl Engine {
             )),
             color: Mutex::new([255, 176, 92]),
             kelvin: Mutex::new(4000),
-            scene: Mutex::new("desktop".into()),
+            scene: Mutex::new("neutral".into()),
             selected_id: Mutex::new(None),
             auto_user_paused: Mutex::new(false),
             lease: Mutex::new(OwnerLease::default()),
@@ -226,6 +226,7 @@ impl Engine {
         if !cfg.auto_switch {
             self.take_stream_control().await;
             self.detector.lock().await.set_manual(Some(ambilight_core::detector::ActivityMode::Desktop));
+            *self.scene.lock().await = "neutral".into();
         }
         self.restore_saved_devices().await;
         let layout = crate::config::load().saved_layout;

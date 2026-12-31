@@ -417,8 +417,9 @@ async fn get_config() -> Json<Value> {
     }))
 }
 
-async fn set_config(Json(body): Json<AppConfig>) -> Json<Value> {
+async fn set_config(State(engine): State<Arc<Engine>>, Json(body): Json<AppConfig>) -> Json<Value> {
     let mut cfg = config::load();
+    let was_auto = cfg.auto_switch;
     cfg.manual_ip = body.manual_ip;
     cfg.startup_mode = body.startup_mode;
     cfg.capture = body.capture;
@@ -443,7 +444,18 @@ async fn set_config(Json(body): Json<AppConfig>) -> Json<Value> {
         cfg.ha_entity = body.ha_entity;
     }
     match config::save(&cfg) {
-        Ok(()) => Json(json!({"ok": true})),
+        Ok(()) => {
+            if was_auto && !cfg.auto_switch {
+                engine.take_stream_control().await;
+                engine
+                    .detector
+                    .lock()
+                    .await
+                    .set_manual(Some(ActivityMode::Desktop));
+                *engine.scene.lock().await = "neutral".into();
+            }
+            Json(json!({"ok": true}))
+        }
         Err(e) => Json(json!({"ok": false, "error": e.to_string()})),
     }
 }

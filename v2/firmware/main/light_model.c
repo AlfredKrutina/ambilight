@@ -88,6 +88,8 @@ static void fill_solid(uint8_t *dst, uint16_t n, uint8_t r, uint8_t g, uint8_t b
 }
 
 /* The only runtime path that may call led_strip_refresh(). */
+static void push_display_unlocked(void);
+
 static void snap_off_unlocked(void) {
   s_streaming = false;
   s_static_hold = false;
@@ -96,6 +98,8 @@ static void snap_off_unlocked(void) {
   s_mode = AL_MODE_OFF;
   memset(s_target, 0, sizeof(s_target));
   memset(s_display, 0, sizeof(s_display));
+  /* Explicit off must reach the strip now, not on the next 16 ms render tick. */
+  push_display_unlocked();
 }
 
 static void push_display_unlocked(void) {
@@ -395,6 +399,7 @@ void al_light_set_power(bool on, uint32_t seq) {
   s_home.b = s_cb;
   if (!on) {
     snap_off_unlocked();
+    push_display_unlocked();
   } else {
     home_target_unlocked();
   }
@@ -449,6 +454,7 @@ void al_light_set_mode(al_mode_t mode, uint32_t seq) {
   s_mode = mode;
   if (mode == AL_MODE_OFF) {
     snap_off_unlocked();
+    push_display_unlocked();
   } else if (mode == AL_MODE_HOME) {
     s_streaming = false;
     home_target_unlocked();
@@ -674,6 +680,7 @@ void al_light_apply_home(const al_home_state_t *st, bool persist) {
   s_mode = st->power ? AL_MODE_HOME : AL_MODE_OFF;
   if (!st->power) {
     snap_off_unlocked();
+    push_display_unlocked();
   } else {
     home_target_unlocked();
   }

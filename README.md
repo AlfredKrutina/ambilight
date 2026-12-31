@@ -1,8 +1,27 @@
 # AmbiLight
 
-**AmbiLight** is a desktop-driven ambient lighting system: the PC samples the screen, audio, or other color sources, then streams RGB data to one or more LED controllers (typically **ESP32-C3** firmware over **USB serial** or **Wi‑Fi UDP**). This repository is a **monorepo** that holds the cross-platform **Flutter desktop client**, planning documents, and a large **reference tree** (legacy Python UI, ESP-IDF projects, and bundled third-party sources).
+**AmbiLight** is a desktop-driven ambient lighting system: the PC samples the screen, audio, or other color sources, then streams RGB data to one or more LED controllers (typically **ESP32-C3** firmware over **USB serial** or **Wi‑Fi UDP**). This repository is a **monorepo** that holds the current **V2 Tauri + Rust** app, the earlier Flutter desktop client, planning documents, and a large **reference tree**.
 
-The primary application you build and run is under **`ambilight_desktop/`**.
+## AmbiLight V2 (current)
+
+The current Windows app lives under **`v2/`**:
+
+| Area | Path |
+|------|------|
+| Tauri UI | [`v2/app/`](v2/app/) |
+| Engine | [`v2/engine/`](v2/engine/) |
+| ESP32-C3 firmware | [`v2/firmware/`](v2/firmware/) |
+
+Version **2.3.0** keeps the existing `%APPDATA%\AmbiLightV2\config.json` layout. Missing keys deserialize to defaults (`auto_switch` stays off unless already saved on). Brightness is stored as `saved_brightness`.
+
+Windows install: run the NSIS setup, then keep `ambilight-engine.exe` next to the app if the installer did not place it there. Firmware **must be flashed** for lamp-side 2.3.0 behavior; a GitHub Release does not flash the lamp.
+
+```text
+cd v2/firmware
+idf.py -p PORT flash
+```
+
+The earlier Flutter client remains in **`ambilight_desktop/`**.
 
 **Quick downloads (pre-built desktop + firmware mirror):**  
 You can grab Windows ZIP, macOS DMG, Linux tarball, and ESP firmware from the **[GitHub Pages download site](https://alfredkrutina.github.io/ambilight/)** — same files as the latest `desktop-v*` release, hosted for easy sharing.

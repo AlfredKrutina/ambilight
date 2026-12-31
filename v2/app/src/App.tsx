@@ -368,12 +368,15 @@ export default function App() {
 
   const [monitors, setMonitors] = useState<
     { id: string; x: number; y: number; w: number; h: number; logicalW?: number; logicalH?: number; screenX?: number; screenY?: number; aspectLabel?: string; resolution?: string }[]
-  >([{ id: "primary", x: 24, y: 40, w: 320, h: 180, logicalW: 1920, logicalH: 1080, screenX: 0, screenY: 0, aspectLabel: "16:9", resolution: "1920×1080" }]);
+  >([]);
   useEffect(() => {
     api
       .monitors()
       .then((list) => {
-        if (!list.length) return;
+        if (!list.length) {
+          setMonitors([]);
+          return;
+        }
         const usable = list.filter((m) => m.logical_w >= 1280 || m.logical_h >= 720);
         const shown = usable.length ? usable : list;
         setMonitors(
@@ -569,6 +572,7 @@ export default function App() {
               <div><span>{t.captureMs}</span><span>{status?.capture_ms != null ? `${status.capture_ms.toFixed(1)} ms` : "—"}</span></div>
               <div><span>{t.mapMs}</span><span>{status?.map_ms != null ? `${status.map_ms.toFixed(1)} ms` : "—"}</span></div>
               <div><span>{t.sendMs}</span><span>{status?.send_ms != null ? `${status.send_ms.toFixed(1)} ms` : "—"}</span></div>
+              <div><span>{t.pollMs}</span><span>{POLL_MS} ms</span></div>
               <div><span>{t.rxFps}</span><span>{rxHz == null ? "—" : rxHz === 0 ? t.rxZero : `${rxHz} Hz`}</span></div>
               <div><span>kbps</span><span>{status?.kbps ?? "—"}</span></div>
               <div><span>pkt B</span><span>{status?.avg_packet_bytes ?? "—"}</span></div>

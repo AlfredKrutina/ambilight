@@ -320,8 +320,8 @@ pub async fn push_lights(engine: &Engine) {
     let profile = match scene.as_str() {
         "gaming" => ScreenProfile::Gaming,
         "cinema" | "movie" => ScreenProfile::Cinema,
-        "neutral" => ScreenProfile::Neutral,
-        _ => ScreenProfile::Gaming,
+        "desktop" | "neutral" => ScreenProfile::Neutral,
+        _ => ScreenProfile::Neutral,
     };
     let frames = engine.last_frames.lock().await.clone();
     set_compat_encoding(true);
