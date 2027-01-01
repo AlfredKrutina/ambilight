@@ -1,5 +1,5 @@
-# Sestaví ESP-IDF firmware (projekt LAMPA) a nasadí statický web na GitHub Pages.
-# Zdroj kódu: led_strip_monitor_pokus - Copy/esp32c3_lamp_firmware/ (ne legacy monitor).
+# Sestaví ESP-IDF firmware (AmbiLight V2) a nasadí statický web na GitHub Pages.
+# Zdroj kódu: v2/firmware/ (ESP32-C3).
 # Spuštění: push na main/master | ručně | po úspěšném dokončení workflow desktop_release (mirror desktop/latest).
 # V repozitáři: Settings → Pages → Build and deployment → Source: „GitHub Actions“ (ne větev gh-pages).
 name: firmware_pages
@@ -48,7 +48,7 @@ jobs:
       - name: Build firmware (ESP-IDF Docker)
         run: |
           set -eux
-          FW='led_strip_monitor_pokus - Copy/esp32c3_lamp_firmware'
+          FW='v2/firmware'
           # Nepoužívat idf.py fullclean: u trackovaných managed_components spouští kontrolu hashe a často spadne v CI.
           # Čistý build: smazat build + managed_components.
           # ESP-IDF 5.5: idf.py build nepřijímá -j — paralelismus řídí CMAKE_BUILD_PARALLEL_LEVEL (ninja).
@@ -75,24 +75,30 @@ jobs:
         run: |
           set -eux
           ROOT="${{ github.workspace }}"
-          FW='led_strip_monitor_pokus - Copy/esp32c3_lamp_firmware'
+          FW='v2/firmware'
           BUILD="${ROOT}/${FW}/build"
           SITE="${ROOT}/_site/firmware/latest"
           mkdir -p "${SITE}"
           test -f "${BUILD}/bootloader/bootloader.bin"
           test -f "${BUILD}/partition_table/partition-table.bin"
-          test -f "${BUILD}/ambilight_esp32c6.bin"
+          test -f "${BUILD}/ambilight_v2.bin"
           cp "${BUILD}/bootloader/bootloader.bin" "${SITE}/"
           cp "${BUILD}/partition_table/partition-table.bin" "${SITE}/"
-          cp "${BUILD}/ambilight_esp32c6.bin" "${SITE}/"
+          cp "${BUILD}/ambilight_v2.bin" "${SITE}/"
           VER=$(echo "${{ env.CHECKOUT_SHA }}" | cut -c1-12)
+          FW_VER=$(sed -nE 's/^[[:space:]]*set\(PROJECT_VER[[:space:]]+"([^"]+)".*/\1/p' "${ROOT}/${FW}/CMakeLists.txt" | head -1)
+          if [ -n "${FW_VER:-}" ]; then
+            MANIFEST_VER="${FW_VER}-${VER}"
+          else
+            MANIFEST_VER="${VER}"
+          fi
           BASE="https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/firmware/latest"
           python3 "${ROOT}/tools/gen_firmware_manifest.py" \
             --build-dir "${BUILD}" \
             --out "${SITE}/manifest.json" \
             --base-url "${BASE}" \
-            --version "${VER}" \
-            --chip esp32c6
+            --version "${MANIFEST_VER}" \
+            --chip esp32c3
           cp "${ROOT}/tools/firmware_index.html" "${ROOT}/_site/index.html"
           REPO="${{ github.repository }}"
           sed -i "s|<meta name=\"github-repo\" content=\"[^\"]*\"|<meta name=\"github-repo\" content=\"${REPO}\"|" "${ROOT}/_site/index.html"
@@ -114,10 +120,7 @@ jobs:
           DEST="${{ github.workspace }}/_site/desktop/latest"
           mkdir -p "$DEST"
           cd "$DEST"
-          TAG="$(gh api "repos/${{ github.repository }}/releases?per_page=80" --jq '[.[] | select(.draft | not) | select(.tag_name | startswith("desktop-v") or . == "desktop-main")] | if length > 0 then max_by(.published_at).tag_name else empty end')"
-          if [ -z "${TAG:-}" ]; then
-            TAG="$(gh api "repos/${{ github.repository }}/releases?per_page=80" --jq '[.[] | select(.draft | not) | select(any(.assets[]?; .name == "ambilight_desktop_windows.exe"))] | if length > 0 then max_by(.published_at).tag_name else empty end')"
-          fi
+          TAG="$(gh api "repos/${{ github.repository }}/releases?per_page=80" --jq '[.[] | select(.draft | not) | select((.tag_name | startswith("desktop-v") or . == "desktop-main") or any(.assets[]?; .name == "ambilight_desktop_windows.exe"))] | if length > 0 then max_by(.published_at).tag_name else empty end')"
           if [ -z "${TAG:-}" ]; then
             echo "Žádný desktop release (desktop-v*, desktop-main ani .exe asset) — desktop/latest zůstane prázdný."
             echo "none" > desktop-release-tag.txt

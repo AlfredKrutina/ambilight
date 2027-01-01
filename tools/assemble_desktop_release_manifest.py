@@ -80,17 +80,7 @@ def main() -> None:
         }
 
     dmg = args.dmg
-    if dmg is None:
-        # CI ukládá DMG do artifacts/mac/ — volající může předat cestu; jinak jen URL pokud soubor existuje vedle.
-        pass
     if dmg is not None and dmg.is_file():
-        assets["macos_dmg"] = {
-            "url": f"{base}/ambilight_desktop_macos.dmg",
-            "sha256": "",
-            "kind": "browser",
-        }
-    else:
-        # DMG se v CI vždy publikuje; URL necháme i bez lokálního souboru (browser-only).
         assets["macos_dmg"] = {
             "url": f"{base}/ambilight_desktop_macos.dmg",
             "sha256": "",
@@ -99,12 +89,6 @@ def main() -> None:
 
     linux = args.linux_tarball
     if linux is not None and linux.is_file():
-        assets["linux_x64"] = {
-            "url": f"{base}/ambilight_desktop_linux_x64.tar.gz",
-            "sha256": "",
-            "kind": "browser",
-        }
-    else:
         assets["linux_x64"] = {
             "url": f"{base}/ambilight_desktop_linux_x64.tar.gz",
             "sha256": "",

@@ -69,6 +69,7 @@ v2/app/dist/
 v2/app/src-tauri/target/
 v2/app/src-tauri/target-*/
 v2/app/src-tauri/gen/
+v2/app/src-tauri/binaries/
 v2/engine/target/
 v2/engine/target-*/
 v2/firmware/build/

@@ -1,19 +1,14 @@
-# Windows: ZIP (auto-update) + Inno Setup .exe | macOS: DMG | Linux: tar.gz bundle | manifest po všech buildích.
+# AmbiLight V2 (Tauri + Rust engine):
+# - Windows (required): NSIS installer (.exe) s přibaleným ambilight-engine.exe + portable ZIP
+# - macOS (best-effort): .app zabalená do DMG s přibaleným ambilight-engine
+# - Linux (best-effort): .tar.gz bundle (AmbiLight + ambilight-engine)
 #
-# === Co se odkud buildí ===
-# Spouští se POUZE:
-#   • push na větve main nebo master
-#   • push tagu desktop-v*
+# Spouští se:
+#   • push na větve main nebo master → rolling release pod tagem desktop-main
+#   • push tagu desktop-v* nebo v* → semver release (verze v v2/app/src-tauri/tauri.conf.json musí sedět)
 #   • workflow_dispatch
-# Feature větve (např. mac-app) tento workflow SAMY OD SEBE nespouštějí — artefakt na Releases/Pages
-# vždy odpovídá tomu, co je namergované v main (nebo tagu desktop-v*).
 #
-# Každý job dělá checkout stejného commitu jako trigger (GITHUB_SHA). DMG / ZIP / exe / Linux tarball
-# jsou z jedné akce a jednoho zdrojového stromu.
-#
-# macOS DMG: tools/build_macos_dmg.sh + Homebrew create-dmg (rozvržení Finderu, pozadí tools/dmg_assets/).
-# Push na main/master → rolling release pod tagem desktop-main (verze z pubspec).
-# Volitelně tag desktop-v1.0.4 → semver release (pubspec musí sedět s částí za desktop-v).
+# Název workflow musí zůstat `desktop_release` — poslouchá na něj `firmware-pages.yml` (workflow_run).
 name: desktop_release
 
 on:
@@ -21,6 +16,7 @@ on:
     branches: [main, master]
     tags:
       - "desktop-v*"
+      - "v*"
   workflow_dispatch:
 
 permissions:
@@ -33,281 +29,256 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: ambilight_desktop
     steps:
       - uses: actions/checkout@v4
 
-      - uses: subosito/flutter-action@v2
+      - uses: actions/setup-node@v4
         with:
-          channel: stable
-          cache: true
+          node-version: 22
+          cache: npm
+          cache-dependency-path: v2/app/package-lock.json
 
-      - name: Flutter pub get
-        run: flutter pub get
+      - uses: dtolnay/rust-toolchain@stable
 
-      - name: Verify pubspec version matches tag
+      - name: Verify tauri.conf.json version matches tag
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          $want = $env:TAG -replace '^desktop-v',''
-          $line = (Get-Content -LiteralPath pubspec.yaml | Where-Object { $_ -match '^\s*version:\s*' } | Select-Object -First 1)
-          if (-not $line) { throw "pubspec.yaml: missing version line" }
-          if ($line -notmatch 'version:\s*(\S+)') { throw "pubspec.yaml: cannot parse version" }
-          $pub = $Matches[1].Split('+')[0].Trim()
-          if ($pub -ne $want) {
-            throw "pubspec version '$pub' does not match tag '$env:TAG' (expected SemVer '$want' after desktop-v prefix)."
+          $ErrorActionPreference = 'Stop'
+          $want = $env:TAG -replace '^desktop-v', '' -replace '^v', ''
+          $conf = Get-Content -Raw -LiteralPath 'v2/app/src-tauri/tauri.conf.json' | ConvertFrom-Json
+          $ver = [string]$conf.version
+          if (-not $ver) { throw "v2/app/src-tauri/tauri.conf.json: missing version" }
+          if ($ver -ne $want) {
+            throw "tauri.conf.json version '$ver' does not match tag '$env:TAG' (expected '$want')."
           }
-          Write-Host "OK: pubspec version $pub matches tag."
+          Write-Host "OK: tauri.conf.json version $ver matches tag $env:TAG."
 
-      - name: Build Windows release
-        run: >-
-          flutter build windows --release
-          --dart-define=GIT_SHA=${{ github.sha }}
-          --dart-define=AMBI_CHANNEL=stable
+      - name: Build Rust engine (Windows)
+        shell: pwsh
+        working-directory: v2/engine
+        run: cargo build --release --locked -p ambilight-engine
 
-      - name: Zip Release (včetně data/)
+      - name: Stage engine sidecar for Tauri
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $winBuild = Join-Path (Get-Location) 'build\windows'
-          $rel = @(
-            (Join-Path $winBuild 'x64\runner\Release'),
-            (Join-Path $winBuild 'runner\Release')
-          ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-          if (-not $rel) {
-            Write-Host "Obsah build/windows:"
-            Get-ChildItem -Recurse -Depth 4 $winBuild -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
-            throw "ZIP: složka Release nenalezena (ocekavano build/windows/x64/runner/Release)."
-          }
-          Write-Host "ZIP from: $rel"
-          $zip = Join-Path $env:GITHUB_WORKSPACE 'ambilight_desktop_windows_x64.zip'
-          if (Test-Path $zip) { Remove-Item $zip -Force }
-          Push-Location $rel
-          try {
-            Compress-Archive -Path * -DestinationPath $zip -CompressionLevel Optimal -Force
-          } finally {
-            Pop-Location
-          }
-          Write-Host "ZIP OK: $zip"
+          $triple = (rustc -vV | Select-String '^host:').Line.Split(':')[1].Trim()
+          if (-not $triple) { throw "Cannot determine rustc host triple" }
+          $binDir = 'v2/app/src-tauri/binaries'
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          $src = 'v2/engine/target/release/ambilight-engine.exe'
+          $dst = Join-Path $binDir "ambilight-engine-$triple.exe"
+          Copy-Item -LiteralPath $src -Destination $dst -Force
+          Write-Host "Sidecar staged: $dst"
 
-      - name: Install Inno Setup
+      - name: Install frontend dependencies
         shell: pwsh
-        working-directory: ${{ github.workspace }}
-        run: choco install innosetup --no-progress -y
+        working-directory: v2/app
+        run: npm ci
 
-      - name: Build Inno Setup installer (.exe)
+      - name: Build Tauri NSIS installer (Windows)
         shell: pwsh
-        working-directory: ${{ github.workspace }}
+        working-directory: v2/app
+        run: npx tauri build --bundles nsis --config src-tauri/tauri.ci.conf.json
+
+      - name: Collect Windows NSIS installer and portable ZIP
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $refName = $env:GITHUB_REF_NAME
-          if ($refName -match '^desktop-v') {
-            $ver = $refName -replace '^desktop-v',''
-          } else {
-            $line = Get-Content -LiteralPath 'ambilight_desktop/pubspec.yaml' | Where-Object { $_ -match '^\s*version:\s*' } | Select-Object -First 1
-            if (-not $line -or $line -notmatch 'version:\s*(\S+)') { throw "ambilight_desktop/pubspec.yaml: missing or invalid version line" }
-            $ver = $Matches[1].Split('+')[0].Trim()
+          $nsisDir = 'v2/app/src-tauri/target/release/bundle/nsis'
+          $setup = Get-ChildItem -LiteralPath $nsisDir -Filter '*-setup.exe' -File | Select-Object -First 1
+          if (-not $setup) {
+            Write-Host "Obsah $nsisDir :"
+            Get-ChildItem -LiteralPath $nsisDir -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+            throw "NSIS installer *-setup.exe not found in $nsisDir"
           }
-          $winBuild = Join-Path (Get-Location) 'ambilight_desktop\build\windows'
-          $relCandidates = @(
-            (Join-Path $winBuild 'x64\runner\Release'),
-            (Join-Path $winBuild 'runner\Release')
-          )
-          $rel = $relCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-          if (-not $rel) {
-            Write-Host "Flutter Release složka nenalezena. Obsah build/windows:"
-            Get-ChildItem -Recurse -Depth 4 $winBuild -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
-            throw "ambilight_desktop/build/windows/.../Release neexistuje — zkontroluj flutter build windows."
-          }
-          Write-Host "Using Release dir: $rel"
-          $out = Join-Path (Get-Location) 'dist'
-          New-Item -ItemType Directory -Force -Path $out | Out-Null
-          $iss = Join-Path (Get-Location) 'tools\ambilight_windows_setup.iss'
-          $iscc = @(
-            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
-            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
-          ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-          if (-not $iscc) {
-            $found = Get-ChildItem -Path 'C:\Program Files*\Inno Setup*\ISCC.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
-            if ($found) { $iscc = $found }
-          }
-          if (-not $iscc) { throw "ISCC.exe not found (install Inno Setup 6 via choco)." }
-          Write-Host "Using ISCC: $iscc"
-          & $iscc /DMyAppVersion=$ver /DMyAppSource="$rel" /DMyAppOutput="$out" "$iss"
-          if ($LASTEXITCODE -ne 0) { throw "ISCC exited with code $LASTEXITCODE" }
-          $exe = Join-Path $out 'ambilight_desktop_windows.exe'
-          if (-not (Test-Path -LiteralPath $exe)) {
-            Write-Host "Obsah dist:"
-            Get-ChildItem -Force $out | ForEach-Object { $_.Name }
-            throw "Ocekavan ambilight_desktop_windows.exe v dist — Inno OutputBaseFilename musi sedet s .iss."
-          }
-          Write-Host "Installer OK: $exe ($((Get-Item $exe).Length) bytes)"
-          # Flatten next to ZIP so upload-artifact + publish paths stay stable.
-          $flat = Join-Path (Get-Location) 'ambilight_desktop_windows.exe'
-          Copy-Item -LiteralPath $exe -Destination $flat -Force
-          Write-Host "Installer flattened: $flat"
+          $outExe = Join-Path $env:GITHUB_WORKSPACE 'ambilight_desktop_windows.exe'
+          Copy-Item -LiteralPath $setup.FullName -Destination $outExe -Force
+          Write-Host "Installer OK: $outExe ($((Get-Item -LiteralPath $outExe).Length) bytes)"
+
+          $appExe = 'v2/app/src-tauri/target/release/ambilight-v2-app.exe'
+          $engExe = 'v2/engine/target/release/ambilight-engine.exe'
+          if (-not (Test-Path -LiteralPath $appExe)) { throw "Missing $appExe" }
+          if (-not (Test-Path -LiteralPath $engExe)) { throw "Missing $engExe" }
+
+          $stage = Join-Path $env:RUNNER_TEMP 'ambilight-win-portable'
+          if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -LiteralPath $appExe -Destination (Join-Path $stage 'AmbiLight.exe') -Force
+          Copy-Item -LiteralPath $engExe -Destination (Join-Path $stage 'ambilight-engine.exe') -Force
+
+          $outZip = Join-Path $env:GITHUB_WORKSPACE 'ambilight_desktop_windows_x64.zip'
+          if (Test-Path -LiteralPath $outZip) { Remove-Item -LiteralPath $outZip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $outZip -CompressionLevel Optimal -Force
+          Write-Host "ZIP OK: $outZip ($((Get-Item -LiteralPath $outZip).Length) bytes)"
 
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-windows-release
           path: |
-            ${{ github.workspace }}/ambilight_desktop_windows_x64.zip
             ${{ github.workspace }}/ambilight_desktop_windows.exe
+            ${{ github.workspace }}/ambilight_desktop_windows_x64.zip
           if-no-files-found: error
+
   macos:
     runs-on: macos-latest
-    defaults:
-      run:
-        working-directory: ambilight_desktop
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
 
-      - name: Trace desktop_release macos source commit
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: |
-          set -euo pipefail
-          echo "desktop_release/macos: GITHUB_REF=${GITHUB_REF} GITHUB_REF_NAME=${GITHUB_REF_NAME} GITHUB_SHA=${GITHUB_SHA}"
-          echo "DMG se skládá z výše uvedeného commitu (stejně jako Windows/Linux v této akci)."
-
-      - name: Install macOS CocoaPods / libserialport build deps + DMG tooling
-        run: brew install automake libtool create-dmg
-
-      - uses: subosito/flutter-action@v2
+      - uses: actions/setup-node@v4
         with:
-          channel: stable
-          cache: true
+          node-version: 22
+          cache: npm
+          cache-dependency-path: v2/app/package-lock.json
 
-      - name: Verify pubspec version matches tag
-        if: startsWith(github.ref, 'refs/tags/')
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install DMG tooling
+        run: brew install create-dmg
+
+      - name: Build Rust engine (macOS)
+        working-directory: v2/engine
+        run: cargo build --release --locked -p ambilight-engine
+
+      - name: Stage engine sidecar for Tauri
         shell: bash
-        env:
-          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          want="${TAG#desktop-v}"
-          line="$(grep -E '^\s*version:\s*' pubspec.yaml | head -1)"
-          pub="$(echo "$line" | sed -E 's/^\s*version:\s*([^ +]+).*/\1/')"
-          if [[ "$pub" != "$want" ]]; then
-            echo "pubspec version '$pub' does not match tag '$TAG' (want '$want')"
-            exit 1
-          fi
-          echo "OK: pubspec version $pub matches tag."
+          TRIPLE="$(rustc -vV | awk '/^host:/{print $2}')"
+          test -n "$TRIPLE"
+          mkdir -p v2/app/src-tauri/binaries
+          cp v2/engine/target/release/ambilight-engine "v2/app/src-tauri/binaries/ambilight-engine-${TRIPLE}"
+          chmod +x "v2/app/src-tauri/binaries/ambilight-engine-${TRIPLE}"
+          ls -la "v2/app/src-tauri/binaries/ambilight-engine-${TRIPLE}"
 
-      - name: Flutter pub get
-        run: flutter pub get
+      - name: Install frontend dependencies
+        working-directory: v2/app
+        run: npm ci
 
-      - name: Flutter build macos
-        env:
-          CODE_SIGNING_ALLOWED: "NO"
-          CODE_SIGN_IDENTITY: "-"
-        run: >-
-          flutter build macos --release
-          --dart-define=GIT_SHA=${{ github.sha }}
-          --dart-define=AMBI_CHANNEL=stable
+      - name: Build Tauri app bundle (macOS)
+        working-directory: v2/app
+        run: npx tauri build --bundles app --config src-tauri/tauri.ci.conf.json
 
-      - name: Create DMG (staging + Applications)
+      - name: Create DMG
         shell: bash
-        env:
-          # Zapne AppleScript create-dmg = ikony + tapeta dle tools/build_macos_dmg.sh (ne --skip-jenkins).
-          CREATE_DMG_USE_FINDER_LAYOUT: "1"
         run: |
           set -euo pipefail
-          # Pinovat Homebrew create-dmg (bash); na runneru může PATH obsahovat jiný „create-dmg“ (např. npm).
           eval "$(/opt/homebrew/bin/brew shellenv 2>/dev/null || /usr/local/bin/brew shellenv)"
           export CREATE_DMG_BIN="$(brew --prefix)/bin/create-dmg"
-          ref="${GITHUB_REF_NAME}"
-          if [[ "$ref" == desktop-v* ]]; then
-            ver="${ref#desktop-v}"
-          else
-            line="$(grep -E '^\s*version:\s*' pubspec.yaml | head -1)"
-            ver="$(echo "$line" | sed -E 's/^\s*version:\s*([^ +]+).*/\1/')"
+          APP="$(find v2/app/src-tauri/target/release/bundle/macos -maxdepth 1 -name '*.app' -type d | head -1)"
+          test -n "$APP" && test -d "$APP"
+          VER="$(python3 -c "import json; print(json.load(open('v2/app/src-tauri/tauri.conf.json'))['version'])")"
+          OUT="${GITHUB_WORKSPACE}/ambilight_desktop_macos.dmg"
+          if ! CREATE_DMG_USE_FINDER_LAYOUT=1 bash tools/build_macos_dmg.sh "$APP" "$OUT" "AmbiLight ${VER}"; then
+            echo "Finder layout DMG failed, retrying without Finder layout..."
+            CREATE_DMG_USE_FINDER_LAYOUT=0 bash tools/build_macos_dmg.sh "$APP" "$OUT" "AmbiLight ${VER}"
           fi
-          ROOT="${GITHUB_WORKSPACE}"
-          APP="${ROOT}/ambilight_desktop/build/macos/Build/Products/Release/ambilight_desktop.app"
-          OUT="${ROOT}/ambilight_desktop_macos.dmg"
-          test -d "$APP"
-          bash "${ROOT}/tools/build_macos_dmg.sh" "$APP" "$OUT" "AmbiLight ${ver}"
+          ls -lh "$OUT"
 
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-macos-dmg
           path: ${{ github.workspace }}/ambilight_desktop_macos.dmg
+          if-no-files-found: error
 
   linux:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ambilight_desktop
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Linux build dependencies
+      - name: Install Tauri v2 Linux build dependencies
         run: |
           sudo apt-get update -y
           sudo apt-get install -y \
-            clang cmake ninja-build pkg-config \
-            libgtk-3-dev liblzma-dev \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl wget file \
+            libxdo-dev \
+            libssl-dev \
             libayatana-appindicator3-dev \
-            libsecret-1-dev \
+            librsvg2-dev \
             libudev-dev \
-            libx11-dev libxrandr-dev \
-            libpulse-dev
+            pkg-config
 
-      - uses: subosito/flutter-action@v2
+      - uses: actions/setup-node@v4
         with:
-          channel: stable
-          cache: true
+          node-version: 22
+          cache: npm
+          cache-dependency-path: v2/app/package-lock.json
 
-      - name: Verify pubspec version matches tag
-        if: startsWith(github.ref, 'refs/tags/')
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust engine (Linux)
+        working-directory: v2/engine
+        run: cargo build --release --locked -p ambilight-engine
+
+      - name: Stage engine sidecar for Tauri
         shell: bash
-        env:
-          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          want="${TAG#desktop-v}"
-          line="$(grep -E '^\s*version:\s*' pubspec.yaml | head -1)"
-          pub="$(echo "$line" | sed -E 's/^\s*version:\s*([^ +]+).*/\1/')"
-          if [[ "$pub" != "$want" ]]; then
-            echo "pubspec version '$pub' does not match tag '$TAG' (want '$want')"
-            exit 1
-          fi
-          echo "OK: pubspec version $pub matches tag."
+          TRIPLE="$(rustc -vV | awk '/^host:/{print $2}')"
+          test -n "$TRIPLE"
+          mkdir -p v2/app/src-tauri/binaries
+          cp v2/engine/target/release/ambilight-engine "v2/app/src-tauri/binaries/ambilight-engine-${TRIPLE}"
+          chmod +x "v2/app/src-tauri/binaries/ambilight-engine-${TRIPLE}"
+          ls -la "v2/app/src-tauri/binaries/ambilight-engine-${TRIPLE}"
 
-      - name: Flutter pub get
-        run: flutter pub get
+      - name: Install frontend dependencies
+        working-directory: v2/app
+        run: npm ci
 
-      - name: Flutter build linux
-        run: >-
-          flutter build linux --release
-          --dart-define=GIT_SHA=${{ github.sha }}
-          --dart-define=AMBI_CHANNEL=stable
+      - name: Build Tauri binary (Linux)
+        working-directory: v2/app
+        run: npx tauri build --no-bundle --config src-tauri/tauri.ci.conf.json
 
       - name: Pack Linux bundle (.tar.gz)
         shell: bash
         run: |
           set -euo pipefail
-          bundle="build/linux/x64/release/bundle"
-          test -d "$bundle"
-          tar -C "$bundle" -czf "${GITHUB_WORKSPACE}/ambilight_desktop_linux_x64.tar.gz" .
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "$STAGE"' EXIT
+          cp v2/app/src-tauri/target/release/ambilight-v2-app "$STAGE/AmbiLight"
+          cp v2/engine/target/release/ambilight-engine "$STAGE/ambilight-engine"
+          chmod +x "$STAGE/AmbiLight" "$STAGE/ambilight-engine"
+          tar -C "$STAGE" -czf "${GITHUB_WORKSPACE}/ambilight_desktop_linux_x64.tar.gz" .
+          ls -lh "${GITHUB_WORKSPACE}/ambilight_desktop_linux_x64.tar.gz"
 
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-linux-tarball
           path: ${{ github.workspace }}/ambilight_desktop_linux_x64.tar.gz
+          if-no-files-found: error
 
   publish:
     needs: [windows, macos, linux]
+    if: always() && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-windows-release
+          path: artifacts/win
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: desktop-macos-dmg
+          path: artifacts/mac
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: desktop-linux-tarball
+          path: artifacts/lin
 
       - name: Rolling release — smaž starý desktop-main (jen push na větev)
         if: github.ref_type == 'branch'
@@ -318,71 +289,56 @@ jobs:
 
       - name: Resolve release tag a manifest verzi
         id: rel
+        shell: bash
         run: |
           set -euo pipefail
-          if [[ "${{ github.ref }}" == refs/tags/desktop-v* ]]; then
+          VER="$(python3 -c "import json; print(json.load(open('v2/app/src-tauri/tauri.conf.json'))['version'])")"
+          if [[ "${{ github.ref }}" == refs/tags/desktop-v* || "${{ github.ref }}" == refs/tags/v* ]]; then
             echo "release_tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
-            echo "manifest_version=" >> "$GITHUB_OUTPUT"
-            echo "display_name=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+            echo "manifest_version=${VER}" >> "$GITHUB_OUTPUT"
+            echo "display_name=AmbiLight V2 ${VER}" >> "$GITHUB_OUTPUT"
+            echo "make_latest=true" >> "$GITHUB_OUTPUT"
           else
-            line=$(grep -E '^\s*version:' ambilight_desktop/pubspec.yaml | head -1)
-            pub=$(echo "$line" | sed -E 's/^\s*version:\s*([^ +]+).*/\1/')
-            # Stejný SemVer by in-app update nenabídl — přidej run_number jako +build.
             echo "release_tag=desktop-main" >> "$GITHUB_OUTPUT"
-            echo "manifest_version=${pub}+${{ github.run_number }}" >> "$GITHUB_OUTPUT"
-            echo "display_name=desktop-main (pubspec $pub+${{ github.run_number }}, ${{ github.sha }})" >> "$GITHUB_OUTPUT"
+            echo "manifest_version=${VER}+${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+            echo "display_name=AmbiLight V2 ${VER} (desktop-main, build ${{ github.run_number }})" >> "$GITHUB_OUTPUT"
+            echo "make_latest=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/download-artifact@v4
-        with:
-          name: desktop-windows-release
-          path: artifacts/win
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: desktop-macos-dmg
-          path: artifacts/mac
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: desktop-linux-tarball
-          path: artifacts/lin
-
-      - name: Verify Windows ZIP + installer artifacts
+      - name: Stage release assets and write desktop-manifest.json
+        shell: bash
         run: |
           set -euo pipefail
-          echo "artifacts/win tree:"
-          find artifacts/win -type f -printf '%p (%s bytes)\n' | sort
-          # Older runs nested installer under dist/ — accept both, always flatten.
-          if [[ -f artifacts/win/dist/ambilight_desktop_windows.exe && ! -f artifacts/win/ambilight_desktop_windows.exe ]]; then
-            mv artifacts/win/dist/ambilight_desktop_windows.exe artifacts/win/ambilight_desktop_windows.exe
-          fi
+          rm -rf release_files
+          mkdir -p release_files
+
           test -f artifacts/win/ambilight_desktop_windows_x64.zip
           test -f artifacts/win/ambilight_desktop_windows.exe
-          echo "OK: windows zip + installer present"
+          cp artifacts/win/ambilight_desktop_windows_x64.zip release_files/
+          cp artifacts/win/ambilight_desktop_windows.exe release_files/
 
-      - name: Write desktop-manifest.json
-        run: |
-          set -euo pipefail
-          SETUP_ARGS=(--setup-exe artifacts/win/ambilight_desktop_windows.exe)
-          if [[ -n "${{ steps.rel.outputs.manifest_version }}" ]]; then
-            python3 tools/assemble_desktop_release_manifest.py \
-              --repo "${{ github.repository }}" \
-              --tag "${{ steps.rel.outputs.release_tag }}" \
-              --manifest-version "${{ steps.rel.outputs.manifest_version }}" \
-              --zip artifacts/win/ambilight_desktop_windows_x64.zip \
-              "${SETUP_ARGS[@]}" \
-              --out desktop-manifest.json
-          else
-            python3 tools/assemble_desktop_release_manifest.py \
-              --repo "${{ github.repository }}" \
-              --tag "${{ steps.rel.outputs.release_tag }}" \
-              --zip artifacts/win/ambilight_desktop_windows_x64.zip \
-              "${SETUP_ARGS[@]}" \
-              --out desktop-manifest.json
+          EXTRA_ARGS=()
+          if [[ -f artifacts/mac/ambilight_desktop_macos.dmg ]]; then
+            cp artifacts/mac/ambilight_desktop_macos.dmg release_files/
+            EXTRA_ARGS+=(--dmg release_files/ambilight_desktop_macos.dmg)
           fi
-          grep -q 'windows_x64_setup' desktop-manifest.json
-          cat desktop-manifest.json
+          if [[ -f artifacts/lin/ambilight_desktop_linux_x64.tar.gz ]]; then
+            cp artifacts/lin/ambilight_desktop_linux_x64.tar.gz release_files/
+            EXTRA_ARGS+=(--linux-tarball release_files/ambilight_desktop_linux_x64.tar.gz)
+          fi
+
+          python3 tools/assemble_desktop_release_manifest.py \
+            --repo "${{ github.repository }}" \
+            --tag "${{ steps.rel.outputs.release_tag }}" \
+            --manifest-version "${{ steps.rel.outputs.manifest_version }}" \
+            --zip release_files/ambilight_desktop_windows_x64.zip \
+            --setup-exe release_files/ambilight_desktop_windows.exe \
+            "${EXTRA_ARGS[@]}" \
+            --out release_files/desktop-manifest.json
+
+          grep -q 'windows_x64_setup' release_files/desktop-manifest.json
+          cat release_files/desktop-manifest.json
+          ls -lh release_files/
 
       - name: GitHub Release
         uses: softprops/action-gh-release@v2
@@ -390,13 +346,7 @@ jobs:
           tag_name: ${{ steps.rel.outputs.release_tag }}
           name: ${{ steps.rel.outputs.display_name }}
           target_commitish: ${{ github.sha }}
-          # Rolling desktop-main nesmí ukrást GitHub „latest“ tagovaným desktop-v* releasům.
-          make_latest: ${{ startsWith(github.ref, 'refs/tags/desktop-v') }}
+          make_latest: ${{ steps.rel.outputs.make_latest == 'true' }}
           generate_release_notes: true
           fail_on_unmatched_files: true
-          files: |
-            artifacts/win/ambilight_desktop_windows_x64.zip
-            artifacts/win/ambilight_desktop_windows.exe
-            artifacts/mac/ambilight_desktop_macos.dmg
-            artifacts/lin/ambilight_desktop_linux_x64.tar.gz
-            desktop-manifest.json
+          files: release_files/*

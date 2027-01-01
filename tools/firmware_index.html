@@ -8,7 +8,7 @@
   <meta property="og:title" content="AmbiLight" />
   <meta property="og:description" content="Open source ambientní LED synchronizované s tvým počítačem. Pro každého — stažení zdarma." />
   <!-- Po deployi na Pages workflow přepíše na GITHUB_REPOSITORY. Lokálně / fork: nech nebo nastav owner/repo. -->
-  <meta name="github-repo" content="githubradina/ambilight" />
+  <meta name="github-repo" content="AlfredKrutina/ambilight" />
   <title>AmbiLight — ambientní světlo pro každého</title>
   <style>
     :root {
@@ -826,7 +826,7 @@
       <div class="headline reveal">
         <h2>Stažení.</h2>
         <p>
-          Nejnovější desktopové buildy odpovídají tagu <code>desktop-v*</code> (workflow <code>desktop_release</code>).
+          Nejnovější desktopové buildy <strong>AmbiLight V2</strong> odpovídají nejnovějšímu releasu <code>v*</code> / <code>desktop-v*</code> / <code>desktop-main</code> (workflow <code>desktop_release</code>).
           Primární odkazy vedou na <strong>github.com</strong> — přímé stažení z release; volitelná kopie je i na této doméně v <code>desktop/latest/</code> po deployi Pages.
         </p>
       </div>
@@ -837,7 +837,7 @@
             <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.55l7.35-1v7.1H3V5.55zm8.65-1.08L21 3.05v8.52h-9.35V4.47zM3 13.37h7.35v7.08L3 19.45v-6.08zm8.65 0H21v8.47l-9.35 1.33v-9.8z"/></svg>
             Windows
           </h3>
-          <p>Doporučujeme instalátor. ZIP je portable vhodný pro auto-update.</p>
+          <p>NSIS instalátor včetně <code>ambilight-engine.exe</code>. ZIP je portable balíček.</p>
           <div class="platform-actions">
             <a class="btn-pill primary js-asset-dl" data-asset="ambilight_desktop_windows.exe" href="#download">Instalátor (.exe)</a>
             <a class="btn-pill ghost js-asset-dl" data-asset="ambilight_desktop_windows_x64.zip" href="#download">ZIP</a>
@@ -897,7 +897,7 @@
     <div class="section-inner">
       <div class="headline reveal">
         <h2>Firmware.</h2>
-        <p>ESP32-C3 lampa — nejnovější CI build ve složce <code>firmware/latest/</code>. V aplikaci: <strong>Nastavení → Firmware</strong>.</p>
+        <p>AmbiLight V2 firmware pro ESP32-C3 (<code>ambilight_v2.bin</code>) — nejnovější CI build ve složce <code>firmware/latest/</code>.</p>
       </div>
       <div class="btn-row reveal" style="justify-content:center;">
         <a class="btn-pill primary" href="firmware/latest/manifest.json">manifest.json</a>
@@ -1019,13 +1019,19 @@
   }
 
   function applyPrimaryDownloadAnchors(byName, tag) {
+    var hasAssetMap = byName && Object.keys(byName).length > 0;
     document.querySelectorAll('a.js-asset-dl[data-asset]').forEach(function (a) {
       var name = a.getAttribute('data-asset');
-      var url = byName[name] || releaseDownloadUrl(tag, name);
+      if (!a.dataset.origLabel) a.dataset.origLabel = a.textContent;
+      var url = hasAssetMap ? (byName[name] || '') : releaseDownloadUrl(tag, name);
       if (url) {
         a.href = url;
+        a.style.opacity = '';
+        a.textContent = a.dataset.origLabel;
       } else if (ghBase && tag) {
         a.href = ghBase + '/releases/tag/' + encodeURIComponent(tag);
+        a.style.opacity = '0.55';
+        a.textContent = 'Není v tomto buildu';
       }
     });
     var mm = document.querySelector('a.js-release-manifest');
@@ -1185,10 +1191,10 @@
       var byName = {};
       assets.forEach(function (a) { byName[a.name] = a.browser_download_url; });
 
-      var zip = byName['ambilight_desktop_windows_x64.zip'] || releaseDownloadUrl(data.tag_name, 'ambilight_desktop_windows_x64.zip');
-      var setup = byName['ambilight_desktop_windows.exe'] || releaseDownloadUrl(data.tag_name, 'ambilight_desktop_windows.exe');
-      var dmg = byName['ambilight_desktop_macos.dmg'] || releaseDownloadUrl(data.tag_name, 'ambilight_desktop_macos.dmg');
-      var tgz = byName['ambilight_desktop_linux_x64.tar.gz'] || releaseDownloadUrl(data.tag_name, 'ambilight_desktop_linux_x64.tar.gz');
+      var zip = byName['ambilight_desktop_windows_x64.zip'] || '';
+      var setup = byName['ambilight_desktop_windows.exe'] || '';
+      var dmg = byName['ambilight_desktop_macos.dmg'] || '';
+      var tgz = byName['ambilight_desktop_linux_x64.tar.gz'] || '';
 
       applyPrimaryDownloadAnchors(byName, data.tag_name);
 
@@ -1204,9 +1210,6 @@
         add(zip, 'GitHub — ZIP', true);
         add(dmg, 'GitHub — DMG', false);
         add(tgz, 'GitHub — tar.gz', true);
-        if (!setup || !zip || !dmg || !tgz) {
-          btnRow.appendChild(link(ghBase + '/releases/tag/' + encodeURIComponent(data.tag_name), 'Chybí soubor?', true));
-        }
         btnRow.appendChild(link(ghBase + '/releases/tag/' + encodeURIComponent(data.tag_name), 'Stránka release', true));
       }
       if (verEl) {
